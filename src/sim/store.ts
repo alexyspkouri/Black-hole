@@ -47,6 +47,8 @@ export interface Settings {
   band: Passband
   showErgo: boolean
   showJets: boolean
+  /** First-person cockpit interior for John and Mary. Free orbit stays unobstructed. */
+  cockpit: boolean
 }
 
 export const defaults: Settings = {
@@ -79,6 +81,7 @@ export const defaults: Settings = {
   band: 'visible',
   showErgo: false,
   showJets: true,
+  cockpit: true,
 }
 
 type Listener = () => void

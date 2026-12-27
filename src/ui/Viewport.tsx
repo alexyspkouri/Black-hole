@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { applyUrl, lab } from '../lab.ts'
 import { LabRenderer, type Pane } from '../render/Renderer.ts'
 import { settings, snapshot, useSettings, useSnapshot } from '../sim/store.ts'
+import { CockpitLayer } from './Cockpit.tsx'
 
 const clamp = (x: number, a: number, b: number) => Math.max(a, Math.min(b, x))
 
@@ -39,6 +40,15 @@ export function Viewport() {
       last = now
       lab.sim.step(Math.min(dt, 0.1))
       r.render(dt)
+      const sNow = settings.get()
+      if (sNow.cockpit && sNow.view !== 'free') {
+        el.querySelectorAll<HTMLElement>('.cockpit').forEach((node) => {
+          const pane = node.classList.contains('mary') ? 'mary' : 'john'
+          const look = r.look[pane]
+          node.style.setProperty('--yaw', look.yaw.toFixed(3))
+          node.style.setProperty('--pitch', look.pitch.toFixed(3))
+        })
+      }
       const ms = r.markers()
       ms.forEach((m, i) => {
         let d = pool[i]
@@ -147,6 +157,7 @@ export function Viewport() {
     <div className="viewport" ref={box}>
       <canvas ref={canvas} aria-label="Ray-traced view of the black hole" />
       <div className="markers" ref={labels} />
+      {ready && <CockpitLayer />}
       {ready && <PaneOverlays />}
       {!ready && !error && <div className="fatal loading">Preparing the ray tracer. The first visit can take several seconds.</div>}
       {error && <div className="fatal">{error}</div>}

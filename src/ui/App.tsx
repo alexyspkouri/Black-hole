@@ -112,7 +112,7 @@ export function App() {
     }
   }, [])
   return (
-    <div className={`app ${open ? 'open' : ''}`}>
+    <div className={`app ${open ? 'open' : ''} ${s.cockpit && s.view !== 'free' && !s.hawkingLapse ? 'cockpitOn' : ''}`}>
       <main>
         <Viewport />
         <header>
@@ -686,6 +686,7 @@ function DisplayTab() {
         <Toggle label="Name labels" on={s.labels} onChange={(labels) => settings.set({ labels })} />
         <Toggle label="Ergosphere shell" on={s.showErgo} onChange={(showErgo) => settings.set({ showErgo })} />
         <Toggle label="Polar jets" on={s.showJets} onChange={(showJets) => settings.set({ showJets })} />
+        <Toggle label="Cockpit interior" on={s.cockpit} onChange={(cockpit) => settings.set({ cockpit })} />
         <h4>Wavelength</h4>
         <Seg<Passband> label="Telescope" value={s.band} onChange={(band) => settings.set({ band })}
           options={[{ v: 'visible', label: 'Visible' }, { v: 'infrared', label: 'Infrared' }, { v: 'radio', label: 'Radio' }, { v: 'xray', label: 'X-ray' }]} />

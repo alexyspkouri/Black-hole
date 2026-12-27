@@ -76,5 +76,7 @@ export function applyUrl() {
   if (q.get('rt') === '1') extra.realtime = true
   if (q.get('lapse') === '1') extra.hawkingLapse = true
   if (q.get('scope') === '1') extra.telescope = true
+  if (q.get('cockpit') === '0') extra.cockpit = false
+  if (q.get('cockpit') === '1') extra.cockpit = true
   startExperiment(pick('exp', ['none', 'clocks', 'tether', 'missile', 'tidal', 'photon', 'lambda'] as const) ?? 'none', extra)
 }

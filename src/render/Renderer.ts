@@ -219,8 +219,23 @@ export class LabRenderer {
     const f0 = norm(scale(pos, -1))
     const r0 = norm(cross(f0, [0, 1, 0]))
     const l = look[pane]
-    const b = rotate(f0, r0, cross(r0, f0), l.yaw, l.pitch)
+    const shake = this.cockpitShake(pane)
+    const b = rotate(f0, r0, cross(r0, f0), l.yaw + shake.yaw, l.pitch + shake.pitch)
     return { pos, ...b, e, ur, fov: l.fov }
+  }
+
+  private cockpitShake(pane: Pane) {
+    const s = settings.get()
+    if (!s.cockpit || pane === 'free' || s.hawkingLapse) return { yaw: 0, pitch: 0 }
+    const t = this.clock
+    let amp = 0
+    if (pane === 'john') amp += Math.min(1, this.sim.johnJet) * 0.01
+    if (pane === 'mary') {
+      const tide = tidal(Math.max(this.sim.maryR(this.sim.T), 0.05), this.sim.geo.lam, s.massSun).radial
+      amp += Math.min(0.014, Math.max(0, Math.log10(Math.max(tide, 1e-4)) - 0.2) * 0.003)
+    }
+    if (amp < 1e-4) return { yaw: 0, pitch: 0 }
+    return { yaw: Math.sin(t * 37.0) * amp, pitch: Math.cos(t * 29.0) * amp * 0.7 }
   }
 
   private uploadObjects(objs: SimObject[]) {
