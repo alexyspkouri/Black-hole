@@ -44,7 +44,7 @@ uniform sampler2D uBB;     // blackbody chromaticity, log-spaced 500 K .. 100 00
 uniform int uObjCount;
 uniform vec4 uObjT[MAX_OBJ];  // T0, T1, type, radius
 uniform vec4 uObjP[MAX_OBJ];  // Killing energy (or -99 static), visible before T0, visible after T1, self
-uniform vec4 uJet[MAX_OBJ];   // throttle 0..1, exhaust sign along local x, 0, 0
+uniform vec4 uJet[MAX_OBJ];   // throttle 0..1, world exhaust direction xyz
 uniform sampler2D uRows;
 uniform vec3 uAxis, uSide, uUp;
 uniform float uSelfSkip;      // coordinate path length before own ship can be seen
@@ -346,15 +346,16 @@ float segSeg(vec3 p1, vec3 q1, vec3 p2, vec3 q2, out float s, out float t) {
 vec3 toLocal(vec3 rel, float R) {
   return vec3(dot(rel, uAxis), dot(rel, uSide), dot(rel, uUp)) / R;
 }
-// Rocket exhaust along the ship's radial axis, opposite the thrust.
-vec3 plumeGlow(vec3 p0, vec3 p1, float throttle, float exhaustSign, float clock) {
+// Rocket exhaust opposite the thrust, in the ship's local frame.
+vec3 plumeGlow(vec3 p0, vec3 p1, float throttle, vec3 exhaustLocal, float clock) {
   if (throttle < 0.02) return vec3(0);
-  vec3 axis0 = vec3(-exhaustSign * 0.55, 0.0, 0.0);
-  vec3 axis1 = vec3(-exhaustSign * 4.8, 0.0, 0.0);
+  vec3 dir = length(exhaustLocal) > 1e-4 ? normalize(exhaustLocal) : vec3(-1.0, 0.0, 0.0);
+  vec3 axis0 = dir * 0.55;
+  vec3 axis1 = dir * 4.8;
   float s, t;
   float rad = segSeg(p0, p1, axis0, axis1, s, t);
   vec3 hit = mix(axis0, axis1, t);
-  float back = -exhaustSign * hit.x;
+  float back = dot(hit, dir);
   if (back < 0.22 || back > 4.8) return vec3(0);
   float width = 0.34 + 0.46 * back;
   if (rad > width * 2.8) return vec3(0);
@@ -609,7 +610,8 @@ void main() {
               else urp = sign(rowR(j, Thp + 0.15) - rowR(j, Thp - 0.15)) * sqrt(max(ep * ep - fp, 0.0));
               float gp = gRadial(rop, E, -dot(p1, x1) / r1, L2, ep, urp);
               float g2p = gp * gp;
-              vec3 plume = plumeGlow(toLocal(a, R), toLocal(b, R), uJet[j].x, uJet[j].y, uClock);
+              vec3 exhaustLocal = vec3(dot(uJet[j].yzw, uAxis), dot(uJet[j].yzw, uSide), dot(uJet[j].yzw, uUp));
+              vec3 plume = plumeGlow(toLocal(a, R), toLocal(b, R), uJet[j].x, exhaustLocal, uClock);
               col += tr * plume * min(g2p * g2p, 40.0);
             }
           }

@@ -255,8 +255,11 @@ function ThrustPad() {
         <button className="primary" {...hold(1)}>Thrust</button>
         <button {...hold(-1)}>Brake</button>
       </>}
-      <button aria-pressed={s.hoverAssist} onClick={() => settings.set({ hoverAssist: !s.hoverAssist })}>{s.hoverAssist ? 'Hover' : 'Coast'}</button>
+      <Seg<'hover' | 'coast'> label="Flight assist" value={s.hoverAssist ? 'hover' : 'coast'}
+        onChange={(mode) => settings.set({ hoverAssist: mode === 'hover' })}
+        options={[{ v: 'hover', label: 'Hover' }, { v: 'coast', label: 'Coast' }]} />
       <div className="thrustRead">
+        <span>{s.hoverAssist ? 'Hover holds radius with outward thrust' : 'Coast: engines off, free fall or orbit'}</span>
         <span>r = {snap.john.r.toFixed(2)} M · v = {fmt(snap.john.speed, 2)} c</span>
         <span>{fmt(snap.john.gForce, 3)} g · {snap.john.orbit}</span>
         <span>ω = {fmt(snap.john.omega, 3)} /M</span>

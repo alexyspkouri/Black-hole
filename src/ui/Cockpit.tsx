@@ -76,6 +76,7 @@ function CockpitPane({ pane, rect }: { pane: Pane; rect: { x: number; y: number;
   const tide = pane === 'mary' ? tidal(Math.max(snap.mary.r, 0.05), s.lamMilli / 1000, s.massSun).radial : 0
   const warn = pane === 'mary' ? caution(tide, snap.mary.r < snap.geo.rh) : 'ok'
   const burn = pane === 'john' ? Math.max(0, Math.min(1, Math.abs(snap.john.thrust) / 0.42)) : 0
+  const exhaust = pane === 'john' ? lab.sim.johnJetState().axis : [0, 0, 0]
   return (
     <div
       className={`cockpit ${pane} ${warn}`}
@@ -87,6 +88,8 @@ function CockpitPane({ pane, rect }: { pane: Pane; rect: { x: number; y: number;
         ['--yaw' as string]: yaw.toFixed(3),
         ['--pitch' as string]: pitch.toFixed(3),
         ['--burn' as string]: burn.toFixed(3),
+        ['--ex' as string]: exhaust[0].toFixed(3),
+        ['--ey' as string]: exhaust[1].toFixed(3),
       }}
     >
       <div className="cockpitGlass" />

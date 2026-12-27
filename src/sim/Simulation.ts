@@ -616,7 +616,8 @@ export class Simulation {
   }
 
   johnJetState() {
-    return { throttle: this.johnJet, dir: this.johnThrust >= 0 ? 1 : -1, axis: this.jetDir }
+    const axis = len(this.jetDir) > 1e-5 ? norm(this.jetDir) : scale(norm(this.johnPos), -1)
+    return { throttle: this.johnJet, axis }
   }
 
   johnVelocity(): [number, number, number, number] {

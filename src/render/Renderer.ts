@@ -242,8 +242,8 @@ export class LabRenderer {
     const u = this.bh.uniforms
     let dirty = false
     objs.slice(0, MAX_OBJ).forEach((o, i) => {
-      const jet = o.id === 'john' ? this.sim.johnJetState() : { throttle: 0, dir: 1 }
-      ;(u.uJet.value as Vector4[])[i].set(jet.throttle, jet.dir, 0, 0)
+      const jet = o.id === 'john' ? this.sim.johnJetState() : { throttle: 0, axis: [0, 0, 0] as [number, number, number] }
+      ;(u.uJet.value as Vector4[])[i].set(jet.throttle, jet.axis[0], jet.axis[1], jet.axis[2])
       ;(u.uObjT.value as Vector4[])[i].set(o.T0, o.T1, o.type, o.radius)
       if (this.rowKeys[i] !== o.key) {
         this.rowKeys[i] = o.key
