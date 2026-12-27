@@ -1,0 +1,545 @@
+precision highp float;
+precision highp int;
+precision highp sampler2D;
+
+// ---------------------------------------------------------------------------
+// Curved-spacetime ray marcher. Units G = c = 1, lengths in initial BH masses.
+//
+// Null geodesics are traced backwards from the camera with RK4 on
+//      x'' = -3 M L² x / r⁵,     x = (r, angles) drawn as a Cartesian vector,
+// which is exact for (r, φ) as functions of the affine parameter in Schwarzschild
+// -(A)dS (it is the Binet equation u'' = 3Mu² - u, and Λ cancels). It is regular
+// at r = 2M, so rays leave a camera inside the horizon without special treatment.
+// The conserved energy E and the Gullstrand-Painlevé time T are carried along,
+// giving exact frequency ratios and light-travel-time retardation.
+// ---------------------------------------------------------------------------
+
+#define MAX_STEPS 460
+#define MAX_OBJ 16
+#define ROW_W 512
+#define PI 3.14159265359
+
+out vec4 outColor;
+
+uniform vec4 uView;        // viewport x, y, w, h in pixels
+uniform vec3 uCamPos;
+uniform mat3 uCamBasis;    // right, up, forward in the observer's local frame
+uniform float uTanFov;
+uniform vec2 uObs;         // observer Killing energy e and u^r
+uniform float uM, uLam, uRh;
+uniform float uT;          // Painlevé time of the observation
+uniform float uClock;      // wall-clock seconds for decorative animation
+uniform float uGain;       // per-view exposure
+uniform vec3 uJitter;      // sub-pixel offset and per-frame dither phase
+uniform int uSteps;
+uniform float uKappa;      // base step / r
+uniform float uRSky, uWall;
+uniform float uSkyGain;
+
+uniform float uDiskOn, uRin, uRout, uDiskTemp, uDiskNorm, uDiskGain;
+uniform int uDiskSamples;
+uniform sampler2D uNoise;  // tileable GLSL-baked fbm
+uniform sampler2D uBB;     // blackbody chromaticity, log-spaced 500 K .. 100 000 K
+
+uniform int uObjCount;
+uniform vec4 uObjT[MAX_OBJ];  // T0, T1, type, radius
+uniform vec4 uObjP[MAX_OBJ];  // Killing energy (or -99 static), visible before T0, visible after T1, self
+uniform vec4 uJet[MAX_OBJ];   // throttle 0..1, exhaust sign along local x, 0, 0
+uniform sampler2D uRows;
+uniform vec3 uAxis, uSide, uUp;
+uniform float uSelfSkip;      // coordinate path length before own ship can be seen
+uniform vec2 uCable;          // top radius, bottom row index (-1 = off)
+uniform float uCableBreak;    // radius of the broken upper end, 0 = intact
+uniform float uLoop;          // photon-sphere laser on/off
+uniform int uHorizonMode;     // 0 smooth, 1 firewall, 2 fuzzball
+uniform vec2 uHawking;        // temperature at infinity (K), gain
+uniform vec2 uHolo;           // on, excitation width (rad)
+
+vec3 hash3(uvec3 v) {
+  v = v * 1664525u + 1013904223u;
+  v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y;
+  v ^= v >> 16u;
+  v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y;
+  return vec3(v) * (1.0 / 4294967296.0);
+}
+// 3D value noise from the GLSL-baked lattice: channel a holds the z+1 slice of channel b.
+float vnoise(vec3 p) {
+  vec3 i = floor(p), f = p - i;
+  f = f * f * (3.0 - 2.0 * f);
+  vec2 uv = (i.xy + vec2(37.0, 239.0) * i.z + f.xy + 0.5) / 512.0;
+  vec2 s = textureLod(uNoise, uv, 0.0).ba;
+  return mix(s.x, s.y, f.z);
+}
+float fbm(vec3 p) {
+  float a = 0.5, s = 0.0;
+  for (int i = 0; i < 5; i++) { s += a * vnoise(p); p = p * 2.03 + 7.1; a *= 0.5; }
+  return s;
+}
+
+vec3 bbColor(float T) {
+  float x = clamp(log(max(T, 1.0) / 500.0) / log(200.0), 0.002, 0.998);
+  float cut = smoothstep(350.0, 900.0, T);
+  return textureLod(uBB, vec2(x, 0.5), 0.0).rgb * cut;
+}
+
+float fOf(float r) { return 1.0 - 2.0 * uM / r - uLam * r * r / 3.0; }
+
+// dT/ds along the backward ray; the second form is regular at f = 0.
+float timeRate(float r, float kr, float E, float L2) {
+  float f = fOf(r);
+  float h = sqrt(max(1.0 - f, 0.0));
+  if (h > 0.0 && kr < 0.0) return -(E * E + h * h * L2 / (r * r)) / (E - h * kr);
+  return -(E + h * kr) / max(f, 1e-5);
+}
+
+// ---------------- celestial sphere ----------------
+vec3 starLayer(vec3 d, float N, float w, float g, uint seed, float density, float amp) {
+  vec3 a = abs(d);
+  vec2 uv; uint face;
+  if (a.x > a.y && a.x > a.z) { uv = d.yz / a.x; face = d.x > 0.0 ? 0u : 1u; }
+  else if (a.y > a.z) { uv = d.xz / a.y; face = d.y > 0.0 ? 2u : 3u; }
+  else { uv = d.xy / a.z; face = d.z > 0.0 ? 4u : 5u; }
+  vec2 c = (uv * 0.5 + 0.5) * N;
+  vec2 ci = floor(c);
+  uvec3 key = uvec3(uvec2(ci), face + seed * 8u);
+  vec3 h = hash3(key);
+  if (h.z > density) return vec3(0);
+  vec2 pos = ci + 0.2 + 0.6 * h.xy;
+  float dist = length(c - pos) * 2.0 / N;
+  float base = 0.00075;
+  float sig = clamp(0.62 * w, 0.00025, 0.012);
+  float I = base * base / (sig * sig) * exp(-0.5 * dist * dist / (sig * sig));
+  if (I < 1e-5) return vec3(0);
+  vec3 h2 = hash3(key + uvec3(91u, 17u, 5u));
+  float mag = pow(h2.x, 14.0) * 22.0 + 0.16;
+  float T = mix(3200.0, 12000.0, h2.y * h2.y);
+  return bbColor(T * g) * I * mag * amp;
+}
+
+vec3 sky(vec3 d, float w, float g) {
+  float g4 = min(g * g * g * g, 400.0);
+  vec3 col = starLayer(d, 26.0, w, g, 1u, 0.3, 4.0);
+  col += starLayer(d, 70.0, w, g, 2u, 0.4, 1.1);
+  col += starLayer(d, 170.0, w, g, 3u, 0.35, 0.5);
+  // Milky Way: tilted band with bulge, star clouds and dust lanes
+  const vec3 pole = vec3(0.6094, 0.6094, -0.5078);
+  const vec3 centre = vec3(-0.7556, 0.2519, -0.6047);
+  float lat = dot(d, pole);
+  float lon = dot(d, centre);
+  float band = exp(-lat * lat * 22.0);
+  float bulge = exp(-(1.0 - lon) * 7.0) * exp(-lat * lat * 14.0);
+  if (band + bulge > 0.004) {
+    float n1 = fbm(d * 4.0 + 3.0);
+    float n2 = fbm(d * 11.0 + n1 * 2.0);
+    float dust = smoothstep(0.42, 0.66, fbm(d * 7.0 + 21.0) + 0.16 * exp(-lat * lat * 180.0));
+    float clouds = pow(n1 * 1.5, 2.0) * (0.35 + 1.3 * n2);
+    vec3 mw = mix(vec3(0.40, 0.52, 0.85), vec3(1.0, 0.72, 0.46), clamp(bulge * 1.6 + 0.35 * n2, 0.0, 1.0));
+    float I = (band * 0.17 + bulge * 0.42) * clouds * (1.0 - 0.88 * dust);
+    vec3 tint = bbColor(5600.0 * g) / max(bbColor(5600.0), vec3(0.05));
+    col += mw * tint * I;
+    col += starLayer(d, 330.0, w, g, 4u, 0.7, 0.6) * band;
+  }
+  col += vec3(0.0016, 0.002, 0.0034);
+  return col * g4 * uSkyGain;
+}
+
+// ---------------- accretion disk ----------------
+// Novikov-Thorne (Page & Thorne 1974) flux for a = 0, x = sqrt(r/M).
+float ntFlux(float rb) {
+  float x = sqrt(rb);
+  const float s3 = 1.7320508, s6 = 2.4494897;
+  float br = x - s6 + 0.5 * s3 * log(((x + s3) * (s6 - s3)) / ((x - s3) * (s6 + s3)));
+  return max(br, 0.0) / ((rb - 3.0) * rb * rb * x);
+}
+
+vec2 diskPattern(float phi, float lr, float r, float om, float T) {
+  // Keplerian shear winds a pattern up without limit, so two copies with
+  // bounded shear are cross-faded.
+  const float P = 46.0;
+  float t = T / P;
+  float ta = fract(t), tb = fract(t + 0.5);
+  float ia = floor(t), ib = floor(t + 0.5) + 37.0;
+  float wa = 1.0 - abs(2.0 * ta - 1.0);
+  vec2 uva = vec2((phi - om * (ta - 0.5) * P) / (2.0 * PI), lr);
+  vec2 uvb = vec2((phi - om * (tb - 0.5) * P) / (2.0 * PI), lr);
+  vec4 a = textureLod(uNoise, uva * vec2(1.0, 0.9) + fract(ia * vec2(0.37, 0.61)), 0.0);
+  vec4 b = textureLod(uNoise, uvb * vec2(1.0, 0.9) + fract(ib * vec2(0.37, 0.61)), 0.0);
+  vec4 a2 = textureLod(uNoise, uva * vec2(3.0, 3.7) + fract(ib * vec2(0.13, 0.41)), 0.0);
+  vec4 b2 = textureLod(uNoise, uvb * vec2(3.0, 3.7) + fract(ia * vec2(0.13, 0.41)), 0.0);
+  float n1 = mix(b.r, a.r, wa), n2 = mix(b2.g, a2.g, wa);
+  // restore contrast lost by averaging in the middle of the cross-fade
+  float c = 1.0 / sqrt(wa * wa + (1.0 - wa) * (1.0 - wa));
+  return vec2(0.5 + (n1 - 0.5) * c, 0.5 + (n2 - 0.5) * c);
+}
+
+void diskSegment(vec3 x0, vec3 x1, vec3 p, float T0, float T1, float E, float jitter, inout vec3 col, inout float tr) {
+  float rm = length(0.5 * (x0 + x1));
+  if (rm < uRin * 0.8 || rm > uRout * 1.15) return;
+  float Hb = 0.115 * rm;
+  float dy = x1.y - x0.y;
+  float a = 0.0, b = 1.0;
+  if (abs(dy) > 1e-6) {
+    float ta = (-Hb - x0.y) / dy, tb = (Hb - x0.y) / dy;
+    a = max(0.0, min(ta, tb)); b = min(1.0, max(ta, tb));
+  } else if (abs(x0.y) > Hb) return;
+  if (b <= a) return;
+  float seg = length(x1 - x0) * (b - a);
+  float dl = seg / float(uDiskSamples);
+  for (int i = 0; i < 8; i++) {
+    if (i >= uDiskSamples) break;
+    float s = mix(a, b, (float(i) + jitter) / float(uDiskSamples));
+    vec3 x = mix(x0, x1, s);
+    float r = length(x.xz);
+    if (r < uRin || r > uRout) continue;
+    float om = sqrt(max(uM / (r * r * r) - uLam / 3.0, 0.0));
+    float phi = atan(x.z, x.x);
+    float edge = smoothstep(uRin, uRin * 1.06, r) * (1.0 - smoothstep(uRout * 0.62, uRout, r));
+    vec2 n = diskPattern(phi, log(r) * 2.2, r, om, mix(T0, T1, s));
+    float H = r * (0.022 + 0.022 * n.x);
+    float v = x.y / H;
+    float gas = n.x * 0.62 + n.y * 0.38;
+    float dens = exp(-v * v) * edge * (0.05 + 2.4 * pow(smoothstep(0.28, 0.80, gas), 1.5));
+    if (dens < 0.002) continue;
+    // Circular geodesic emitter: u^t = (1-3M/r)^(-1/2), angular velocity om about -y
+    float ut = 1.0 / sqrt(max(1.0 - 3.0 * uM / r, 0.02));
+    float Lz = x.z * p.x - x.x * p.z;
+    float g = 1.0 / max(ut * (E - om * Lz), 0.02);
+    float T4 = ntFlux(6.0 * r / uRin) * uDiskNorm;
+    float Tem = uDiskTemp * pow(T4, 0.25) * (0.86 + 0.28 * n.y);
+    float g2 = g * g;
+    float opt = dens * dl * 2.4 / (0.045 * r);
+    float ab = 1.0 - exp(-opt);
+    col += tr * ab * bbColor(Tem * g) * T4 * g2 * g2 * uDiskGain * (0.25 + 1.6 * n.y * n.y);
+    tr *= 1.0 - ab * 0.94;
+  }
+}
+
+// ---------------- ships, probes, missiles ----------------
+float rowR(int i, float T) {
+  vec4 o = uObjT[i];
+  float s = clamp((T - o.x) / (o.y - o.x), 0.0, 1.0) * float(ROW_W - 1);
+  int a = int(min(floor(s), float(ROW_W - 2)));
+  return mix(texelFetch(uRows, ivec2(a, i), 0).r, texelFetch(uRows, ivec2(a + 1, i), 0).r, s - float(a));
+}
+bool rowVisible(int i, float T) {
+  return (T >= uObjT[i].x || uObjP[i].y > 0.5) && (T <= uObjT[i].y || uObjP[i].z > 0.5);
+}
+float capsule(vec3 q, float a, float b, float r) {
+  q.x -= clamp(q.x, a, b);
+  return length(q) - r;
+}
+float torus(vec3 q, float R, float r) { return length(vec2(length(q.yz) - R, q.x)) - r; }
+// Local frame: x = radial (outward), unit bounding sphere.
+float shipSdf(vec3 q, int type) {
+  if (type == 0) { // Mary: hull + ring + engine
+    float d = capsule(q, -0.55, 0.45, 0.21 + 0.09 * q.x);
+    d = min(d, torus(q - vec3(0.15, 0, 0), 0.62, 0.065));
+    return min(d, max(abs(q.y) - 0.03, max(abs(q.z) - 0.62, abs(q.x - 0.15) - 0.07)));
+  }
+  if (type == 1) { // John: station
+    float d = capsule(q, -0.45, 0.45, 0.17);
+    d = min(d, torus(q, 0.78, 0.09));
+    d = min(d, max(abs(q.y) - 0.04, max(abs(q.z) - 0.78, abs(q.x) - 0.05)));
+    return min(d, max(abs(q.z) - 0.04, max(abs(q.y) - 0.78, abs(q.x) - 0.05)));
+  }
+  if (type == 2) // missile
+    return min(capsule(q, -0.6, 0.65, 0.16 - 0.08 * q.x), max(max(abs(q.y) - 0.42, abs(q.z) - 0.04), abs(q.x + 0.6) - 0.16));
+  return min(length(q + vec3(0.2, 0, 0)) - 0.55, capsule(q, 0.0, 0.9, 0.09)); // probe
+}
+vec3 shipShade(vec3 q, vec3 rd, int type) {
+  vec2 e = vec2(0.01, -0.01);
+  vec3 n = normalize(e.xyy * shipSdf(q + e.xyy, type) + e.yyx * shipSdf(q + e.yyx, type)
+                   + e.yxy * shipSdf(q + e.yxy, type) + e.xxx * shipSdf(q + e.xxx, type));
+  float key = max(dot(n, normalize(vec3(0.3, -0.5, 0.8))), 0.0);
+  float rim = pow(1.0 - abs(dot(n, rd)), 3.0);
+  bool craft = type == 0 || type == 1;
+  vec3 accent = craft ? vec3(0.96, 0.97, 0.98)
+              : type == 2 ? vec3(0.1, 0.95, 0.45) : vec3(1.0, 0.85, 0.35);
+  vec3 hull = craft ? vec3(0.86, 0.87, 0.88) : vec3(0.55, 0.57, 0.6);
+  vec3 c = hull * (0.16 + 0.78 * key) + accent * rim * (craft ? 0.42 : 0.8);
+  float ring = length(q.yz);
+  float lamps = step(0.5, fract(atan(q.y, q.z) * 12.0 / PI)) * step(0.5, ring);
+  float stripe = smoothstep(0.05, 0.0, abs(q.x - 0.25)) * step(ring, 0.4);
+  c += accent * (lamps * (craft ? 2.8 : 2.2) + stripe * (craft ? 1.1 : 3.0));
+  if (type == 2) c += accent * 5.0 * smoothstep(-0.55, -0.72, q.x);
+  if (craft) c += vec3(0.92, 0.94, 0.96) * 1.4 * smoothstep(-0.52, -0.7, q.x);
+  return c;
+}
+
+// Closest points of two segments. Returns the distance and writes the parameters.
+float segSeg(vec3 p1, vec3 q1, vec3 p2, vec3 q2, out float s, out float t) {
+  vec3 d1 = q1 - p1, d2 = q2 - p2, r = p1 - p2;
+  float a = dot(d1, d1), e = dot(d2, d2), f = dot(d2, r);
+  if (a <= 1e-8 && e <= 1e-8) { s = 0.0; t = 0.0; }
+  else if (a <= 1e-8) { s = 0.0; t = clamp(f / e, 0.0, 1.0); }
+  else {
+    float c = dot(d1, r);
+    if (e <= 1e-8) { t = 0.0; s = clamp(-c / a, 0.0, 1.0); }
+    else {
+      float b = dot(d1, d2);
+      float denom = a * e - b * b;
+      s = denom > 1e-8 ? clamp((b * f - c * e) / denom, 0.0, 1.0) : 0.0;
+      t = (b * s + f) / e;
+      if (t < 0.0) { t = 0.0; s = clamp(-c / a, 0.0, 1.0); }
+      else if (t > 1.0) { t = 1.0; s = clamp((b - c) / a, 0.0, 1.0); }
+    }
+  }
+  return length((p1 + d1 * s) - (p2 + d2 * t));
+}
+vec3 toLocal(vec3 rel, float R) {
+  return vec3(dot(rel, uAxis), dot(rel, uSide), dot(rel, uUp)) / R;
+}
+// Rocket exhaust along the ship's radial axis, opposite the thrust.
+vec3 plumeGlow(vec3 p0, vec3 p1, float throttle, float exhaustSign, float clock) {
+  if (throttle < 0.02) return vec3(0);
+  vec3 axis0 = vec3(-exhaustSign * 0.55, 0.0, 0.0);
+  vec3 axis1 = vec3(-exhaustSign * 4.8, 0.0, 0.0);
+  float s, t;
+  float rad = segSeg(p0, p1, axis0, axis1, s, t);
+  vec3 hit = mix(axis0, axis1, t);
+  float back = -exhaustSign * hit.x;
+  if (back < 0.22 || back > 4.8) return vec3(0);
+  float width = 0.34 + 0.46 * back;
+  if (rad > width * 2.8) return vec3(0);
+  float flick = 0.78 + 0.22 * sin(clock * 37.0 + back * 9.0) * sin(clock * 23.0 + hit.y * 11.0);
+  float core = exp(-rad * rad / (width * width * 0.28));
+  float glow = exp(-rad * rad / (width * width));
+  float fade = exp(-(back - 0.22) * 0.32) * throttle * flick;
+  // Closest-approach glow. A ray crosses the exhaust on only a few march steps,
+  // so each hit has to be bright enough to read as a flame.
+  float span = clamp(length(p1 - p0) * 0.35, 0.45, 1.15);
+  return (vec3(1.0, 0.98, 0.94) * core * 22.0 + vec3(1.0, 0.48, 0.12) * glow * 11.0 + vec3(0.35, 0.58, 1.0) * glow * 3.2) * fade * span;
+}
+
+// Frequency ratio for an emitter moving radially (e, u^r), regular at the horizon.
+float gRadial(float r, float E, float kr, float L2, float e, float ur) {
+  float f = fOf(r);
+  float w;
+  if (ur < 0.0 && kr < 0.0) w = (E * E + L2 / (r * r) * ur * ur) / (E * e + kr * ur);
+  else w = (E * e - kr * ur) / max(f, 1e-5);
+  return 1.0 / max(w, 1e-3);
+}
+
+vec3 horizonSurface(vec3 d, float E) {
+  vec3 res;
+  // Hypothetical structure sits just above r+, held static: g = sqrt(f_s)/E.
+  float gs = 0.13 / max(E, 0.02);
+  vec3 q = d * (uHorizonMode == 1 ? 1.6 : 1.5);
+  float t = uClock;
+  if (uHorizonMode == 1) {
+    float n = fbm(q * 1.7 + vec3(0, t * 0.9, t * 0.4));
+    float fl = pow(1.0 - abs(2.0 * n - 1.0), 9.0);
+    res = bbColor(26000.0 * gs * (0.55 + 0.7 * fl)) * min(gs * gs * 60.0, 60.0) * (0.10 + 1.7 * fl);
+  } else {
+  vec3 wv = vec3(fbm(q + t * 0.12), fbm(q + 11.0 - t * 0.1), fbm(q + 23.0));
+  float s = fbm(q * 1.6 + wv * 3.0);
+  float strands = pow(1.0 - abs(2.0 * fract(s * 9.0) - 1.0), 4.0);
+  vec3 hue = mix(vec3(1.0, 0.62, 0.25), vec3(0.35, 0.55, 1.0), smoothstep(0.35, 0.62, wv.x)) * (0.6 + 0.8 * wv.z);
+  res = hue * (0.05 + 1.1 * strands) * min(gs * gs * 45.0, 30.0);
+  }
+  return res;
+}
+
+vec3 accel(vec3 x, float K) {
+  float r2 = dot(x, x);
+  return x * (K / (r2 * r2 * sqrt(r2)));
+}
+
+void main() {
+  vec2 px = gl_FragCoord.xy - uView.xy + uJitter.xy;
+  vec2 ndc = (px * 2.0 - uView.zw) / uView.w;
+  vec3 n = normalize(uCamBasis * vec3(ndc * uTanFov, 1.0));
+  float jitter = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)) + uJitter.z));
+
+  // Photon with unit local frequency arriving from direction n.
+  vec3 rhat = normalize(uCamPos);
+  float nr = dot(n, rhat);
+  float E = uObs.x - nr * uObs.y;
+  vec3 x = uCamPos;
+  vec3 p = (n - nr * rhat) - (uObs.y - nr * uObs.x) * rhat;  // p = -k, points into the past
+
+  vec3 col = vec3(0);
+  float tr = 1.0;
+  vec3 c0 = cross(x, p);
+  float L2 = dot(c0, c0);
+  float K = -3.0 * uM * L2;
+  float T = uT;
+  float r = length(x);
+  float rate = timeRate(r, -dot(p, x) / r, E, L2);
+  float path = 0.0;
+  int fate = 0;            // 0 sky, 1 horizon, 2 blocked, 3 black (no exterior source)
+  int bounces = 0;
+  int hitType = -1; vec3 hitQ = vec3(0), hitD = vec3(0); float hitG = 0.0;
+
+  // Inside the horizon only photons with E > 0 came from our universe.
+  if (r < uRh && E <= 0.0) fate = 3;
+
+  if (fate == 0) for (int i = 0; i < MAX_STEPS; i++) {
+    if (i >= uSteps) { fate = r < 6.0 * uM ? 1 : 0; break; }
+    bool inward = dot(p, x) < 0.0;
+    float st = uKappa * r;
+    st *= mix(0.45, 1.0, smoothstep(0.0, 1.6 * uM, abs(r - 3.0 * uM)));
+    if (inward) st = min(st, 0.35 * abs(r - uRh) + 0.004 * uM);
+    else if (r > uRout) st *= 2.0;
+    float ds = st / length(p);
+
+    vec3 k1 = accel(x, K);
+    vec3 p2 = p + 0.5 * ds * k1;
+    vec3 k2 = accel(x + 0.5 * ds * p, K);
+    vec3 p3 = p + 0.5 * ds * k2;
+    vec3 k3 = accel(x + 0.5 * ds * p2, K);
+    vec3 p4 = p + ds * k3;
+    vec3 k4 = accel(x + ds * p3, K);
+    vec3 x1 = x + ds / 6.0 * (p + 2.0 * p2 + 2.0 * p3 + p4);
+    vec3 p1 = p + ds / 6.0 * (k1 + 2.0 * k2 + 2.0 * k3 + k4);
+    float r1 = length(x1);
+    float rate1 = timeRate(r1, -dot(p1, x1) / r1, E, L2);
+    float T1 = T + 0.5 * ds * (rate + rate1);
+    path += st;
+
+    if (uDiskOn > 0.5) diskSegment(x, x1, p1, T, T1, E, fract(jitter + float(i) * 0.61803), col, tr);
+
+    // All worldlines lie on one radial line, so one cheap test rejects most steps.
+    vec3 xm = 0.5 * (x + x1);
+    float along = dot(xm, uAxis);
+    vec3 offv = xm - uAxis * along;
+    float off = length(offv);
+    if (uObjCount > 0 && along > -1.0 && off < 3.2 + 0.6 * st) {
+      for (int j = 0; j < MAX_OBJ; j++) {
+        if (j >= uObjCount) break;
+        if (uObjP[j].w > 0.5 && path < uSelfSkip) continue;
+        if (!rowVisible(j, 0.5 * (T + T1))) continue;
+        int type = int(uObjT[j].z);
+        float R = uObjT[j].w;
+        // Position at the retarded time of each end of the segment
+        vec3 a = x - uAxis * rowR(j, T), b = x1 - uAxis * rowR(j, T1);
+        vec3 d = b - a;
+        float dl = length(d);
+        vec3 dn = d / max(dl, 1e-6);
+        float tb = -dot(a, dn);
+        if (type >= 4) {  // light pulse: additive glow
+          float m2 = dot(a, a) - tb * tb;
+          float cov = clamp(tb + 0.5 * dl, 0.0, dl) > 0.0 && tb > 0.0 && tb <= dl ? 1.0 : 0.0;
+          vec3 pc = type == 4 ? vec3(1.0, 0.36, 0.1) : vec3(0.16, 0.5, 1.0);
+          // Light scattered by static dust along the beam; faded near the receiver to avoid a blinding flash
+          float gp = smoothstep(0.6, 3.5, path) * sqrt(max(fOf(rowR(j, T)), 0.0)) / max(E, 0.05);
+          col += tr * cov * pc * exp(-m2 / (R * R * 0.18)) * 2.6 * min(gp * gp, 3.0);
+          continue;
+        }
+        if (type <= 1 && uJet[j].x > 0.02) {
+          float pr = R * 5.0;
+          float pcc = dot(a, a) - pr * pr;
+          float pdisc = tb * tb - pcc;
+          if (pdisc > 0.0) {
+            float ps0 = max(tb - sqrt(pdisc), 0.0), ps1 = min(tb + sqrt(pdisc), dl);
+            if (ps1 > ps0) {
+              float Thp = mix(T, T1, 0.5 * (ps0 + ps1) / max(dl, 1e-6));
+              float rop = rowR(j, Thp);
+              float ep = uObjP[j].x, urp = 0.0, fp = fOf(rop);
+              if (ep < -90.0) ep = sqrt(max(fp, 1e-4));
+              else urp = sign(rowR(j, Thp + 0.15) - rowR(j, Thp - 0.15)) * sqrt(max(ep * ep - fp, 0.0));
+              float gp = gRadial(rop, E, -dot(p1, x1) / r1, L2, ep, urp);
+              float g2p = gp * gp;
+              vec3 plume = plumeGlow(toLocal(a, R), toLocal(b, R), uJet[j].x, uJet[j].y, uClock);
+              col += tr * plume * min(g2p * g2p, 40.0);
+            }
+          }
+        }
+        float cc = dot(a, a) - R * R;
+        float disc = tb * tb - cc;
+        if (disc <= 0.0) continue;
+        float s0 = max(tb - sqrt(disc), 0.0), s1 = min(tb + sqrt(disc), dl);
+        if (s1 <= s0) continue;
+        vec3 q0 = vec3(dot(a, uAxis), dot(a, uSide), dot(a, uUp)) / R;
+        vec3 qd = vec3(dot(dn, uAxis), dot(dn, uSide), dot(dn, uUp));
+        float s = s0 / R, sEnd = s1 / R;
+        bool hit = false;
+        for (int m = 0; m < 28; m++) {
+          float dist = shipSdf(q0 + qd * s, type);
+          if (dist < 0.008) { hit = true; break; }
+          s += dist * 0.85;
+          if (s > sEnd) break;
+        }
+        if (hit) {
+          float Th = mix(T, T1, s * R / max(dl, 1e-6));
+          float ro = rowR(j, Th);
+          float e = uObjP[j].x, ur = 0.0, f = fOf(ro);
+          if (e < -90.0) e = sqrt(max(f, 1e-4));
+          else ur = sign(rowR(j, Th + 0.15) - rowR(j, Th - 0.15)) * sqrt(max(e * e - f, 0.0));
+          hitG = gRadial(ro, E, -dot(p1, x1) / r1, L2, e, ur);
+          hitType = type; hitQ = q0 + qd * s; hitD = qd;
+          fate = 2;
+          break;
+        }
+      }
+      if (fate == 2) break;
+    }
+
+    // Tether and photon-sphere laser: thin emissive filaments
+    if (uCable.y > -0.5 && off < 0.4 + st) {
+      vec3 a = x - uAxis * dot(x, uAxis), b = x1 - uAxis * dot(x1, uAxis);
+      vec3 d = b - a;
+      float s = clamp(-dot(a, d) / max(dot(d, d), 1e-9), 0.0, 1.0);
+      float dist = length(a + d * s);
+      float al = mix(dot(x, uAxis), dot(x1, uAxis), s);
+      float lo = max(rowR(int(uCable.y), T), uCableBreak);
+      float wdt = 0.022 + 0.0009 * path;
+      if (al > lo && al < uCable.x && s > 0.0 && s < 1.0) {
+        float f = max(fOf(al), 1e-4);
+        float gc = min(sqrt(f) / max(E, 0.05), 2.0);
+        col += tr * vec3(1.0, 0.82, 0.45) * exp(-dist * dist / (wdt * wdt)) * 1.6 * gc * gc;
+      }
+    }
+    if (uLoop > 0.5 && r < 4.5 && path > 0.3) {
+      vec3 up = cross(uAxis, uSide);
+      float h = dot(xm, up);
+      float dist = length(vec2(h, length(xm - up * h) - 3.0));
+      float ph = atan(dot(xm, uSide), dot(xm, uAxis));
+      float beat = 0.5 + 0.5 * cos(3.0 * (ph - T * 0.19245));
+      col += tr * vec3(0.12, 1.0, 0.35) * exp(-dist * dist / 0.0022) * st * (0.5 + 4.0 * pow(beat, 8.0));
+    }
+
+    vec3 xp = x; float rp = r;
+    x = x1; p = p1; T = T1; r = r1; rate = rate1;
+    if (tr < 0.01) { fate = 2; break; }
+    inward = dot(p, x) < 0.0;
+    float rs = uHorizonMode > 0 ? uRh * 1.015 : uRh * 1.002;
+    if (r < rs && inward) { fate = 1; break; }
+    if (!inward && r > uWall) {   // reflecting AdS boundary, regulated at finite r
+      vec3 rh = normalize(mix(xp, x, clamp((uWall - rp) / max(r - rp, 1e-5), 0.0, 1.0)));
+      if (uHolo.x > 0.5) {
+        float la = asin(clamp(rh.y, -1.0, 1.0)), lo = atan(rh.z, rh.x);
+        vec2 gr = abs(fract(vec2(la, lo) * 12.0 / PI) - 0.5);
+        float line = smoothstep(0.46, 0.495, max(gr.x, gr.y));
+        float ang = acos(clamp(dot(rh, uAxis), -1.0, 1.0));
+        float blob = exp(-ang * ang / (2.0 * uHolo.y * uHolo.y)) / (0.35 + 3.0 * uHolo.y);
+        col += tr * (vec3(0.05, 0.35, 0.5) * line * 0.5 + vec3(0.1, 0.8, 1.0) * blob * 0.5);
+      } else col += tr * vec3(0.012, 0.02, 0.045);
+      if (bounces >= 2) { fate = 0; break; }
+      bounces++;
+      p -= 2.0 * dot(p, rh) * rh;
+      x = rh * uWall * 0.9995; r = uWall * 0.9995;
+      rate = timeRate(r, -dot(p, x) / r, E, L2);
+      tr *= 0.75;
+    } else if (!inward && r > uRSky) { fate = 0; break; }
+  }
+
+  vec3 dir = normalize(p);
+  float w = length(fwidth(dir));
+  if (fate == 0 && tr > 0.005) {
+    col += tr * sky(dir, w, 1.0 / max(E, 0.02));
+  } else if (fate == 1) {
+    if (uHorizonMode > 0) col += tr * horizonSurface(normalize(x), E);
+    if (uHawking.y > 0.0) {
+      // Geometric-optics Hawking emission: the capture cross-section glows as a blackbody
+      float Th = uHawking.x / max(E, 0.05);
+      col += tr * bbColor(Th) * uHawking.y;
+    }
+  } else if (fate == 2 && hitType >= 0) {
+    vec3 c = shipShade(hitQ, hitD, hitType);
+    vec3 tint = bbColor(6000.0 * hitG) / max(bbColor(6000.0), vec3(0.05));
+    float g2 = hitG * hitG;
+    col += tr * c * tint * min(g2 * g2, 40.0) * 1.3;
+  }
+  outColor = vec4(min(max(col * uGain, vec3(0)), vec3(400.0)), 1.0);
+}
