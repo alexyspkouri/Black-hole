@@ -67,6 +67,10 @@ export function applyUrl() {
   put('rate', num('rate', 0.1, 1e5))
   const mass = num('mass', 1, 1e12)
   if (mass !== undefined) extra.massSun = mass
+  const spin = num('spin', 0, 0.998)
+  if (spin !== undefined) extra.spin = spin
+  put('band', pick('band', ['visible', 'infrared', 'radio', 'xray'] as const))
+  put('flightMode', pick('fly', ['point', 'locked'] as const))
   if (q.get('mass') === '10') extra.massSun = 10
   if (q.get('rt') === '0') extra.realtime = false
   if (q.get('rt') === '1') extra.realtime = true

@@ -5,6 +5,10 @@ import {
 } from '../src/physics/metric.ts'
 import { PAGE_TIME, hawkingTemperature, MSUN, tetherTension, accelPerM, tidal, evaporationTime, YEAR, interiorFallSeconds, secondsPerM } from '../src/physics/units.ts'
 import { hoverAccel, hoverState, MAX_THRUST, stepFlight } from '../src/physics/thrust.ts'
+import {
+  ergosphereRadius, frameDragOmega, hoverShip, kerrConstants, kerrHorizon, kerrIsco, ksRadius, stepShip3,
+} from '../src/physics/kerr.ts'
+import { diskTempForMass, observedTemperature, passbandResponse } from '../src/physics/units.ts'
 
 let failed = 0
 function check(name: string, got: number, want: number, tol: number) {
@@ -166,6 +170,32 @@ assert('real-time step shrinks as mass grows', (1 / secondsPerM(6.5e9)) < (1 / s
   for (let i = 0; i < 80; i++) s = stepFlight(s, MAX_THRUST, 0.01, g)
   assert('max outward thrust inside the horizon still falls inward', s.r < r0 && s.ur < 0)
 }
+
+// --- Kerr spin ---
+check('Kerr horizon a=0', kerrHorizon(1, 0), 2, 1e-12)
+check('Kerr horizon a=0.998', kerrHorizon(1, 0.998), 1 + Math.sqrt(1 - 0.998 ** 2), 1e-12)
+check('equatorial ergosphere', ergosphereRadius(1, 0.9, 0), 2, 1e-12)
+check('polar ergosphere equals horizon', ergosphereRadius(1, 0.9, 1), kerrHorizon(1, 0.9), 1e-12)
+check('Schwarzschild ISCO', kerrIsco(1, 0), 6, 1e-9)
+check('prograde ISCO a=0.998', kerrIsco(1, 0.998), 1.23697, 2e-3)
+assert('prograde ISCO shrinks with spin', kerrIsco(1, 0.998) < kerrIsco(1, 0.7) && kerrIsco(1, 0.7) < kerrIsco(1, 0))
+assert('frame dragging vanishes at a=0', Math.abs(frameDragOmega(4, Math.PI / 2, 1, 0)) < 1e-12)
+assert('frame dragging is prograde for a>0', frameDragOmega(4, Math.PI / 2, 1, 0.8) > 0)
+{
+  let ship = hoverShip([12, 0.3, 0], 0, 0, 1, 0.6)
+  const c0 = kerrConstants(ship.pos, ship.u, 1, 0.6)
+  for (let i = 0; i < 240; i++) ship = stepShip3(ship, [0, 0, 0], 0.04, 1, 0.6)
+  const c1 = kerrConstants(ship.pos, ship.u, 1, 0.6)
+  check('3D Kerr energy conservation', c1.e, c0.e, 2e-4)
+  check('3D Kerr Lz conservation', c1.lz, c0.lz, 2e-4)
+  assert('frame dragging deflects a released ship', Math.abs(ship.pos[2]) > 1e-4)
+  assert('Kerr radius stays finite across the fall', ksRadius(ship.pos, 0.6) > 0.2)
+}
+check('disk temperature falls as M^{-1/4}', diskTempForMass(160) / diskTempForMass(10), 0.5, 1e-9)
+check('observed temperature scales with g', observedTemperature(6000, 0.25), 1500, 1e-12)
+assert('infrared still sees a redshifted 6000 K hull', passbandResponse(observedTemperature(6000, 0.08), 'infrared') > 0.9)
+assert('visible eyes lose a deeply redshifted hull', passbandResponse(observedTemperature(6000, 0.08), 'visible') < 0.4)
+assert('radio passband stays open', passbandResponse(20, 'radio') === 1)
 
 console.log(failed ? `\n${failed} check(s) FAILED` : '\nAll physics checks passed')
 process.exit(failed ? 1 : 0)

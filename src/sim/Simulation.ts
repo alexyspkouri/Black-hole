@@ -1,8 +1,12 @@
 import {
-  add, arrivalTimes, cosmologicalHorizon, dTdTau, dfOf, fOf, horizonRadius, integrateNull, integrateRadial, lookup, norm,
+  add, arrivalTimes, cosmologicalHorizon, cross, dfOf, dot, fOf, horizonRadius, integrateNull, integrateRadial, len, lookup, norm,
   onePlusZJohnToMary, onePlusZMaryToJohn, scale, stableDiskBand, staticRadius, type Geometry, type Path, type Vec3,
 } from '../physics/metric.ts'
-import { hoverAccel, hoverState, INTERIOR_TAU, MAX_THRUST, stepFlight, type FlightState } from '../physics/thrust.ts'
+import {
+  buildTetrad, ergosphereRadius, frameDragOmega, hoverShip, inErgosphere, kerrIsco, ksRadius, localSpeed, orbitalStatus,
+  spinAxisAngle, staticVelocity, stepShip3, type Ship3,
+} from '../physics/kerr.ts'
+import { hoverAccel, hoverState, INTERIOR_TAU, MAX_THRUST, type FlightState } from '../physics/thrust.ts'
 import { MATERIALS, G_EARTH, accelPerM, evaporationTime, hawkingTemperature, massForTemperature, secondsPerM, tetherTension } from '../physics/units.ts'
 import { settings, type Settings, type Snapshot } from './store.ts'
 
@@ -46,18 +50,24 @@ export interface SimObject {
 }
 
 export class Simulation {
-  geo: Geometry = { M: 1, lam: 0 }
+  geo: Geometry = { M: 1, lam: 0, a: 0 }
   rh = 2
   rc = Infinity
   rJ = 14
   r0 = MARY_START
   T = 0
   john: FlightState = hoverState(14, 0, 0, { M: 1, lam: 0 })
+  ship: Ship3 = hoverShip(johnCameraPos(14, false), 0, 0, 1, 0)
+  johnPos: Vec3 = johnCameraPos(14, false)
+  nose: Vec3 = [0, 0, 1]
   johnThrust = 0
   johnJet = 0
+  jetDir: Vec3 = [1, 0, 0]
   /** -1 inward, 0 coast/hover, +1 outward. */
   thrustCmd = 0
   touchThrust = 0
+  brakeCmd = 0
+  strafe: Vec3 = [0, 0, 0]
   private johnHistT: number[] = [-1, 0]
   private johnHistR: number[] = [14, 14]
   private arriveR = 14
@@ -88,17 +98,24 @@ export class Simulation {
 
   reset(s: Settings = settings.get()) {
     this.epoch++
-    this.geo = { M: 1, lam: s.lamMilli / 1000 }
+    const spin = s.lamMilli === 0 ? Math.max(0, Math.min(0.998, s.spin)) : 0
+    this.geo = { M: 1, lam: s.lamMilli / 1000, a: spin }
     this.rh = horizonRadius(this.geo)
     this.rc = cosmologicalHorizon(this.geo)
     this.band = stableDiskBand(this.geo, 24)
-    this.rJ = s.experiment === 'photon' ? 3 : 14
+    this.rJ = s.experiment === 'photon' ? Math.max(3, this.rh * 1.45) : 14
     this.r0 = MARY_START
     this.T = 0
     this.john = hoverState(this.rJ, 0, 0, this.geo)
+    this.johnPos = johnCameraPos(this.rJ, s.experiment === 'photon')
+    this.ship = hoverShip(this.johnPos, 0, 0, 1, spin)
+    this.nose = norm(scale(this.johnPos, -1))
     this.johnThrust = hoverAccel(this.rJ, this.geo)
     this.johnJet = 0
+    this.jetDir = [1, 0, 0]
     this.thrustCmd = 0
+    this.brakeCmd = 0
+    this.strafe = [0, 0, 0]
     this.johnHistT = [-1, 0]
     this.johnHistR = [this.rJ, this.rJ]
     this.arriveR = this.rJ
@@ -132,6 +149,22 @@ export class Simulation {
   setTouchThrust(cmd: number) {
     this.touchThrust = Math.max(-1, Math.min(1, cmd))
     this.setThrust(this.touchThrust)
+  }
+
+  setBrake(cmd: number) {
+    this.brakeCmd = Math.max(0, Math.min(1, cmd))
+  }
+
+  setStrafe(v: Vec3) {
+    this.strafe = v
+  }
+
+  setNose(n: Vec3) {
+    this.nose = norm(n)
+  }
+
+  get flying3d() {
+    return this.canPilot
   }
 
   dropMary() {
@@ -285,39 +318,94 @@ export class Simulation {
   private stepJohn(dT: number, s: Settings) {
     if (!this.canPilot) {
       this.john = hoverState(this.rJ, this.T, this.john.tau + dT * Math.sqrt(Math.max(fOf(this.rJ, this.geo), 1e-8)), this.geo)
+      this.johnPos = johnCameraPos(this.rJ, s.experiment === 'photon')
+      this.ship = hoverShip(this.johnPos, this.T, this.john.tau, 1, this.geo.a ?? 0)
       this.johnThrust = hoverAccel(this.rJ, this.geo)
       this.johnJet = 0
       this.recordJohn()
       return
     }
+    const spin = this.geo.a ?? 0
     const targetT = this.T
     let guard = 0
-    while (this.john.T < targetT - 1e-9 && this.john.r > 0.04 && guard++ < 4000) {
-      const alpha = this.commandedThrust(s)
-      this.johnThrust = alpha
-      this.johnJet = Math.abs(this.thrustCmd) > 0 || (s.hoverAssist && this.john.r >= this.rh && Math.abs(alpha) > 1e-4) ? Math.min(1, Math.abs(alpha) / MAX_THRUST) : 0
-      if (this.thrustCmd !== 0) this.johnJet = Math.max(this.johnJet, 0.55)
-      const remainT = targetT - this.john.T
-      const rate = Math.max(dTdTauSafe(this.john, this.geo), 0.05)
-      const dtau = Math.min(0.02, remainT / rate, 0.08 * Math.max(this.john.r, 0.2))
-      this.john = stepFlight(this.john, alpha, dtau, this.geo)
+    while (this.ship.t < targetT - 1e-9 && ksRadius(this.ship.pos, spin) > 0.04 && guard++ < 4000) {
+      const accel = this.commandedAccel(s)
+      const mag = len(accel)
+      this.johnThrust = mag
+      this.jetDir = mag > 1e-5 ? scale(accel, -1 / mag) : this.jetDir
+      this.johnJet = mag > 1e-4 ? Math.min(1, mag / MAX_THRUST) : 0
+      if (this.thrustCmd !== 0 || this.brakeCmd > 0 || len(this.strafe) > 0) this.johnJet = Math.max(this.johnJet, 0.55)
+      const remainT = targetT - this.ship.t
+      const rate = Math.max(this.ship.u[0], 0.05)
+      const r = ksRadius(this.ship.pos, spin)
+      const dtau = Math.min(0.02, remainT / rate, 0.08 * Math.max(r, 0.2))
+      this.ship = stepShip3(this.ship, accel, dtau, 1, spin)
+      if (inErgosphere(this.ship.pos, 1, spin)) this.forceCorotation()
     }
-    if (this.john.T < targetT) this.john = { ...this.john, T: targetT }
-    this.rJ = this.john.r
+    if (this.ship.t < targetT) this.ship = { ...this.ship, t: targetT }
+    this.johnPos = this.ship.pos
+    this.rJ = Math.max(ksRadius(this.ship.pos, spin), 0.04)
+    this.john = {
+      r: this.rJ,
+      ur: dot(scale(this.ship.u.slice(1) as unknown as Vec3, 1), norm(this.ship.pos)),
+      e: -this.ship.u[0] * (-1 + (spin === 0 ? 2 / Math.max(len(this.ship.pos), 0.2) : 0)),
+      T: this.ship.t,
+      tau: this.ship.tau,
+    }
     this.recordJohn()
   }
 
-  private commandedThrust(s: Settings) {
-    const r = this.john.r
-    const need = hoverAccel(r, this.geo)
-    if (this.thrustCmd > 0) return MAX_THRUST
-    if (this.thrustCmd < 0) return -MAX_THRUST
-    if (s.hoverAssist && r > this.rh * 1.002 && isFinite(need) && need <= MAX_THRUST && Math.abs(this.john.ur) < 0.08) {
-      // Kill residual radial speed, then hold the local hover thrust.
-      const brake = Math.max(-MAX_THRUST, Math.min(MAX_THRUST, need - this.john.ur * 1.8))
-      return brake
+  private commandedAccel(s: Settings): Vec3 {
+    const spin = this.geo.a ?? 0
+    const pos = this.ship.pos
+    const rhat = norm(pos)
+    const theta = spinAxisAngle(pos)
+    const phiHat = norm(cross([0, 1, 0], rhat))
+    const upHat = norm(cross(rhat, phiHat))
+    let dir: Vec3 = [0, 0, 0]
+    if (s.flightMode === 'point') {
+      if (this.thrustCmd > 0) dir = this.nose
+      else if (this.thrustCmd < 0 || this.brakeCmd > 0) dir = scale(this.nose, -1)
+    } else {
+      dir = add(add(scale(rhat, this.thrustCmd), phiHat, this.strafe[0]), upHat, this.strafe[1])
+      if (this.brakeCmd > 0) {
+        const v: Vec3 = [this.ship.u[1], this.ship.u[2], this.ship.u[3]]
+        if (len(v) > 1e-4) dir = add(dir, norm(v), -1)
+      }
     }
-    return 0
+    if (len(dir) > 1e-5) return scale(norm(dir), MAX_THRUST)
+    const r = ksRadius(pos, spin)
+    const ergo = inErgosphere(pos, 1, spin)
+    const need = hoverAccel(Math.max(r, this.rh * 1.01), this.geo)
+    const speed = localSpeed(this.ship.u, pos, 1, spin).v
+    if (s.hoverAssist && !ergo && r > this.rh * 1.002 && isFinite(need) && need <= MAX_THRUST && speed < 0.08) {
+      return scale(rhat, Math.min(MAX_THRUST, need))
+    }
+    if (ergo) {
+      // Static hovering is impossible: cancel only the part of the velocity that is not co-rotation.
+      const omega = frameDragOmega(Math.max(r, this.rh * 1.001), theta, 1, spin)
+      const want: Vec3 = [-omega * pos[2], 0, omega * pos[0]]
+      const have: Vec3 = [this.ship.u[1] / Math.max(this.ship.u[0], 0.2), this.ship.u[2] / Math.max(this.ship.u[0], 0.2), this.ship.u[3] / Math.max(this.ship.u[0], 0.2)]
+      const err = add(want, have, -1)
+      if (len(err) > 0.01) return scale(norm(err), Math.min(MAX_THRUST, 1.4 * len(err)))
+    }
+    return [0, 0, 0]
+  }
+
+  private forceCorotation() {
+    const spin = this.geo.a ?? 0
+    const pos = this.ship.pos
+    const r = ksRadius(pos, spin)
+    const omega = frameDragOmega(Math.max(r, this.rh * 1.001), spinAxisAngle(pos), 1, spin)
+    const u = this.ship.u
+    const vx = u[1] / Math.max(u[0], 0.2)
+    const vz = u[3] / Math.max(u[0], 0.2)
+    const cx = -omega * pos[2]
+    const cz = omega * pos[0]
+    // If the ship is trying to sit still, drag it up to the local frame-dragging flow.
+    if (Math.hypot(vx, vz) < 0.35 * Math.hypot(cx, cz)) {
+      this.ship = { ...this.ship, u: staticVelocity(pos, 1, spin) }
+    }
   }
 
   private recordJohn() {
@@ -372,8 +460,8 @@ export class Simulation {
     const ep = `${this.epoch}`
     out.push({
       type: 1, id: 'john', T0: 0, T1: this.T + 1, radius: s.experiment === 'photon' ? 0.4 : 0.6,
-      e: this.canPilot ? this.john.e : -99, before: true, after: true,
-      at: (T) => this.johnR(T), key: `j${ep}${this.T.toFixed(3)}${this.johnJet.toFixed(2)}`,
+      e: this.canPilot ? Math.max(this.john.e, 0.2) : -99, before: true, after: true,
+      at: (T) => this.johnR(T), key: `j${ep}${this.T.toFixed(3)}${this.johnJet.toFixed(2)}${this.johnPos.map((x) => x.toFixed(2)).join(',')}`,
     })
     if (this.maryPresent) {
       const p = this.path
@@ -517,7 +605,10 @@ export class Simulation {
         topTension: tension * Math.sqrt(Math.max(fOf(this.probeR, g), 0) / fOf(this.rJ, g)),
         snapped: !!this.snapped, snapR: this.snapped?.r ?? NaN, fallen: !!this.snapped && this.probeR <= this.rh,
       },
-      geo: { rh: this.rh, rc: this.rc, disk: !!this.band, rin: this.band?.rin ?? 0, rout: this.band?.rout ?? 0, rStatic: staticRadius(g) },
+      geo: {
+        rh: this.rh, rc: this.rc, disk: !!this.band, rin: this.band?.rin ?? 0, rout: this.band?.rout ?? 0, rStatic: staticRadius(g),
+        spin: g.a ?? 0, isco: kerrIsco(1, g.a ?? 0, true), ergoEq: ergosphereRadius(1, g.a ?? 0, 0),
+      },
       hawking: { x: Math.min(this.lapse, 1), m: mass, T: hawkingTemperature(Math.max(kg, 1e-3)), kg, left: evaporationTime(kg) },
       scale: scaleNow,
       fps,
@@ -525,29 +616,38 @@ export class Simulation {
   }
 
   johnJetState() {
-    return { throttle: this.johnJet, dir: this.johnThrust >= 0 ? 1 : -1 }
+    return { throttle: this.johnJet, dir: this.johnThrust >= 0 ? 1 : -1, axis: this.jetDir }
+  }
+
+  johnVelocity(): [number, number, number, number] {
+    return this.canPilot ? this.ship.u : staticVelocity(this.johnPos, 1, this.geo.a ?? 0)
+  }
+
+  johnTetrad(right: Vec3, up: Vec3, fwd: Vec3) {
+    return buildTetrad(this.johnPos, this.johnVelocity(), right, up, fwd, 1, this.geo.a ?? 0)
   }
 
   private johnSnapshot(s: Settings): Snapshot['john'] {
+    const spin = this.geo.a ?? 0
     const need = hoverAccel(this.john.r, this.geo)
     const gForce = (Math.abs(this.johnThrust) * accelPerM(s.massSun)) / G_EARTH
     const inside = this.john.r < this.rh
+    const ergo = inErgosphere(this.johnPos, 1, spin)
+    const speed = this.canPilot ? localSpeed(this.ship.u, this.johnPos, 1, spin).v : 0
+    const omega = frameDragOmega(Math.max(this.john.r, this.rh * 1.001), spinAxisAngle(this.johnPos), 1, spin)
+    const orbit = this.canPilot ? orbitalStatus(this.johnPos, this.ship.u, 1, spin) : 'stable'
     let status: Snapshot['john']['status'] = 'hovering'
     if (this.john.r <= 0.05) status = 'singularity'
     else if (inside) status = 'inside'
-    else if (this.thrustCmd !== 0) status = 'thrusting'
-    else if (Math.abs(this.john.ur) > 0.02 || !s.hoverAssist) status = 'falling'
+    else if (this.thrustCmd !== 0 || this.brakeCmd > 0 || len(this.strafe) > 0) status = 'thrusting'
+    else if (speed > 0.02 || !s.hoverAssist) status = 'falling'
     return {
       r: this.john.r, tau: this.john.tau, ur: this.john.ur, e: this.john.e,
       thrust: this.johnThrust, hoverNeed: need, gForce,
-      canHover: isFinite(need) && need <= MAX_THRUST,
-      inside, status,
+      canHover: !ergo && isFinite(need) && need <= MAX_THRUST,
+      inside, status, speed, omega, ergo, orbit,
     }
   }
-}
-
-function dTdTauSafe(s: FlightState, g: { M: number; lam: number }) {
-  return dTdTau(s.r, s.ur, s.e, g)
 }
 
 function lookupArr(xs: number[], ys: number[], x: number) {
@@ -570,4 +670,8 @@ export function johnCameraPos(rJ: number, photon: boolean): Vec3 {
   if (photon) return scale(AXIS, rJ)
   const a = 5 * DEG
   return scale(norm(add(add(scale(AXIS, Math.cos(a)), SIDE, Math.sin(a) * 0.8), UP, Math.sin(a) * 0.6)), rJ)
+}
+
+export function johnWorldPos(sim: Simulation, photon: boolean): Vec3 {
+  return sim.canPilot ? sim.johnPos : johnCameraPos(sim.rJ, photon)
 }

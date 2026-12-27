@@ -11,6 +11,8 @@
 export interface Geometry {
   M: number
   lam: number
+  /** Kerr spin a/M. Zero keeps the Schwarzschild-(A)dS path. */
+  a?: number
 }
 
 export const fOf = (r: number, g: Geometry) => 1 - (2 * g.M) / r - (g.lam * r * r) / 3
@@ -31,8 +33,9 @@ function bisect(fn: (x: number) => number, a: number, b: number) {
   return 0.5 * (a + b)
 }
 
-/** Black hole horizon: the smallest positive root of f. */
+/** Black hole horizon: the smallest positive root of f, or the Kerr outer horizon. */
 export function horizonRadius(g: Geometry): number {
+  if ((g.a ?? 0) > 1e-6 && Math.abs(g.lam) < 1e-12) return g.M + Math.sqrt(Math.max(g.M * g.M - g.a! * g.a!, 0))
   return bisect((r) => fOf(r, g), 1e-4 * g.M, 3 * g.M)
 }
 
@@ -50,6 +53,14 @@ export const staticRadius = (g: Geometry) => (g.lam > 0 ? Math.cbrt((3 * g.M) / 
  * must increase outward. For Λ M² > 4/5625 no stable orbit exists at all.
  */
 export function stableDiskBand(g: Geometry, rOut: number): { rin: number; rout: number } | null {
+  const spin = g.a ?? 0
+  if (spin > 1e-6 && Math.abs(g.lam) < 1e-12) {
+    const chi = Math.max(-0.999, Math.min(0.999, spin / g.M))
+    const z1 = 1 + Math.cbrt(1 - chi * chi) * (Math.cbrt(1 + chi) + Math.cbrt(1 - chi))
+    const z2 = Math.sqrt(3 * chi * chi + z1 * z1)
+    const rin = g.M * (3 + z2 - Math.sqrt(Math.max((3 - z1) * (3 + z1 + 2 * z2), 0)))
+    return { rin: Math.max(rin, horizonRadius(g) * 1.02), rout: rOut }
+  }
   const L2 = (r: number) => (r * r * (g.M / r - (g.lam * r * r) / 3)) / (1 - (3 * g.M) / r)
   let rin = 0
   let rout = 0

@@ -7,7 +7,9 @@ import bhFrag from './shaders/blackhole.frag.glsl?raw'
 import { accumFrag, compositeFrag, downFrag, fullscreenVert, noiseBakeFrag, upFrag } from './shaders/post.ts'
 import { blackbodyTable } from './blackbody.ts'
 import { cross, fOf, imageDirection, norm, scale, type Vec3 } from '../physics/metric.ts'
-import { AXIS, SIDE, UP, WALL, johnCameraPos, type SimObject, type Simulation } from '../sim/Simulation.ts'
+import { buildTetrad, localSpeed, staticVelocity } from '../physics/kerr.ts'
+import { tidal } from '../physics/units.ts'
+import { AXIS, SIDE, UP, WALL, johnWorldPos, type SimObject, type Simulation } from '../sim/Simulation.ts'
 import { settings, type Settings } from '../sim/store.ts'
 
 const MAX_OBJ = 16
@@ -130,6 +132,10 @@ export class LabRenderer {
       uAxis: { value: new Vector3(...AXIS) }, uSide: { value: new Vector3(...SIDE) }, uUp: { value: new Vector3(...UP) },
       uSelfSkip: { value: 2 }, uCable: { value: new Vector2(0, -1) }, uCableBreak: { value: 0 }, uLoop: { value: 0 },
       uHorizonMode: { value: 0 }, uHawking: { value: new Vector2() }, uHolo: { value: new Vector2(0, 0.2) },
+      uSpin: { value: 0 }, uBand: { value: 0 }, uStretch: { value: 1 }, uJets: { value: 1 }, uErgo: { value: 0 },
+      uJohn3D: { value: 0 }, uJohnPos: { value: new Vector3() }, uBeta: { value: new Vector3() },
+      uTetT: { value: new Vector4(1, 0, 0, 0) }, uTetR: { value: new Vector4(0, 1, 0, 0) },
+      uTetU: { value: new Vector4(0, 0, 1, 0) }, uTetF: { value: new Vector4(0, 0, 0, 1) },
     })
     this.down = mat(downFrag, { tSrc: { value: null }, uTexel: { value: new Vector2() }, uFirst: { value: 0 } })
     this.up = mat(upFrag, { tSrc: { value: null }, uTexel: { value: new Vector2() }, uGain: { value: 1 } })
@@ -202,8 +208,8 @@ export class LabRenderer {
     let e: number
     let ur = 0
     if (pane === 'john') {
-      pos = johnCameraPos(sim.rJ, photon)
-      e = sim.canPilot ? sim.john.e : Math.sqrt(Math.max(fOf(sim.rJ, g), 1e-6))
+      pos = johnWorldPos(sim, photon)
+      e = sim.canPilot ? Math.max(sim.john.e, 0.2) : Math.sqrt(Math.max(fOf(sim.rJ, g), 1e-6))
       ur = sim.canPilot ? sim.john.ur : 0
     } else {
       const r = Math.max(sim.maryR(sim.T), 0.03)
@@ -266,6 +272,8 @@ export class LabRenderer {
     const m = this.mobile
     if (s.quality === 'ultra') return { steps: m ? 240 : 450, kappa: m ? 0.05 : 0.035, disk: m ? 5 : 8 }
     if (s.quality === 'high') return { steps: m ? 200 : 360, kappa: m ? 0.06 : 0.045, disk: m ? 4 : 6 }
+    const spin = (settings.get().spin ?? 0) > 0.001
+    if (spin) return { steps: m ? 110 : 200, kappa: m ? 0.09 : 0.07, disk: m ? 3 : 4 }
     return { steps: m ? 150 : 280, kappa: m ? 0.085 : 0.06, disk: m ? 3 : 5 }
   }
 
@@ -315,6 +323,14 @@ export class LabRenderer {
     }
     u.uDiskTemp.value = s.diskTemp
     u.uDiskGain.value = 1.15
+    u.uSpin.value = s.lamMilli === 0 ? s.spin : 0
+    u.uBand.value = s.band === 'infrared' ? 1 : s.band === 'radio' ? 2 : s.band === 'xray' ? 3 : 0
+    const tide = tidal(Math.max(sim.maryR(sim.T), 0.08), g.lam, s.massSun).radial
+    u.uStretch.value = 1 + Math.max(0, Math.min(2.4, Math.log10(Math.max(tide, 1e-8)) / 5))
+    u.uJets.value = s.showJets ? 1 : 0
+    u.uErgo.value = s.showErgo ? 1 : 0
+    u.uJohn3D.value = sim.canPilot ? 1 : 0
+    ;(u.uJohnPos.value as Vector3).set(...sim.johnPos)
     u.uHorizonMode.value = lapse ? 0 : s.horizon === 'firewall' ? 1 : s.horizon === 'fuzzball' ? 2 : 0
     const Th = 1400 / m
     ;(u.uHawking.value as Vector2).set(Th, lapse && sim.lapse < 1 ? Math.min(0.35 * Math.pow(Th / 1400, 1.35), 40) : 0)
@@ -349,6 +365,31 @@ export class LabRenderer {
       ;(u.uCamPos.value as Vector3).set(...c.pos)
       ;(u.uCamBasis.value as Matrix3).set(c.right[0], c.up[0], c.fwd[0], c.right[1], c.up[1], c.fwd[1], c.right[2], c.up[2], c.fwd[2])
       ;(u.uObs.value as Vector2).set(c.e, c.ur)
+      const spinOn = (s.lamMilli === 0 ? s.spin : 0) > 0.001
+      if (spinOn) {
+        const vel = p.pane === 'mary'
+          ? staticVelocity(c.pos, 1, s.spin)
+          : p.pane === 'john'
+            ? sim.johnVelocity()
+            : staticVelocity(c.pos, 1, s.spin)
+        const tet = p.pane === 'john' ? sim.johnTetrad(c.right, c.up, c.fwd) : buildTetrad(c.pos, vel, c.right, c.up, c.fwd, 1, s.spin)
+        ;(u.uTetT.value as Vector4).set(...tet.et)
+        ;(u.uTetR.value as Vector4).set(...tet.er)
+        ;(u.uTetU.value as Vector4).set(...tet.eu)
+        ;(u.uTetF.value as Vector4).set(...tet.ef)
+      }
+      const beta = p.pane === 'mary'
+        ? scale(norm(c.pos), Math.max(-0.95, Math.min(0.95, c.ur / Math.max(c.e, 0.2))))
+        : p.pane === 'john' && sim.canPilot
+          ? (() => {
+              const sp = localSpeed(sim.johnVelocity(), sim.johnPos, 1, s.spin)
+              const v: Vec3 = [sim.johnVelocity()[1], sim.johnVelocity()[2], sim.johnVelocity()[3]]
+              const n = Math.hypot(...v) || 1
+              return scale(v, Math.min(sp.v, 0.95) / n) 
+            })()
+          : ([0, 0, 0] as Vec3)
+      ;(u.uBeta.value as Vector3).set(...beta)
+      if (p.pane === 'john') sim.setNose(c.fwd)
       u.uTanFov.value = tanFov(c.fov, p)
       u.uRSky.value = Math.max(80, Math.hypot(...c.pos) * 1.6)
       const own = p.pane === 'mary' ? 'mary' : p.pane === 'john' ? 'john' : ''

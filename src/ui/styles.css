@@ -41,6 +41,12 @@ header { top: max(12px, env(safe-area-inset-top)); left: 16px; right: 16px; disp
 header > * { pointer-events: auto; }
 h1 { font-size: 16px; font-weight: 650; letter-spacing: 0.01em; text-shadow: 0 0 6px #000; }
 header .seg { background: rgba(11, 13, 18, 0.78); }
+.bandBar, .flightBar { display: flex; gap: 4px; background: rgba(11, 13, 18, 0.82); border: 1px solid var(--line); border-radius: 10px; padding: 3px; }
+.bandBar button, .flightBar button { border: 0; background: transparent; padding: 6px 8px; }
+.bandBar button[aria-pressed='true'], .flightBar button[aria-pressed='true'] { background: #262d3b; }
+.flightBar { position: absolute; left: 16px; top: 92px; z-index: 3; }
+.strafeRow { display: flex; gap: 6px; }
+.strafeRow button { flex: 1; min-width: 0; }
 .massBar { display: flex; gap: 4px; background: rgba(11, 13, 18, 0.82); border: 1px solid var(--line); border-radius: 10px; padding: 3px; }
 .massBar button { display: flex; flex-direction: column; align-items: flex-start; gap: 0; padding: 5px 8px; border: 0; background: transparent; min-width: 0; }
 .massBar button[aria-pressed='true'] { background: #262d3b; }
@@ -172,8 +178,9 @@ td:first-child { text-align: left; color: var(--muted); font-weight: 400; }
   .paneNames { top: 78px; }
   .ending p { display: none; }
   .crossing { top: 100px; }
-  .massBar { width: 100%; overflow-x: auto; }
+  .massBar, .bandBar { width: 100%; overflow-x: auto; }
   .massBar button { flex: 1; }
+  .flightBar { left: 8px; top: 118px; }
   .thrustPad { right: 8px; bottom: 108px; }
   .app.open .thrustPad { bottom: calc(44dvh + 64px); }
 }
