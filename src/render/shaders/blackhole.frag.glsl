@@ -74,6 +74,12 @@ uniform vec4 uBodyRad[5]; // radius, relief, seed, ice
 uniform vec3 uBodyCol[5];
 uniform vec4 uBodyVel[5]; // velocity xyz, spin angle
 uniform float uLegs, uDust;
+uniform int uPeerCount;
+uniform vec3 uPeerRel[8];
+uniform vec3 uPeerFwd[8];
+uniform vec3 uPeerUp[8];
+uniform vec4 uPeerFx[8]; // burn, rcs, legs, accent
+float gLegs = 0.0;
 
 vec3 hash3(uvec3 v) {
   v = v * 1664525u + 1013904223u;
@@ -374,8 +380,8 @@ float starshipSdf(vec3 q) {
   float flapF = max(abs(q.y) - 0.03, max(abs(q.x) - 0.34, abs(q.z - 0.42) - 0.10));
   float flapA = max(abs(q.y) - 0.035, max(abs(q.x) - 0.40, abs(q.z + 0.48) - 0.12));
   float hull = min(min(body, nose), min(skirt, min(flapF, flapA)));
-  if (uLegs < 0.02) return hull;
-  float drop = 0.22 * uLegs;
+  if (gLegs < 0.02) return hull;
+  float drop = 0.22 * gLegs;
   float legs = 1e3;
   for (int i = 0; i < 4; i++) {
     float sx = (i == 0 || i == 3) ? -1.0 : 1.0;
@@ -937,6 +943,7 @@ void main() {
       col += uBodyCol[i] * glow * 1.8;
     }
   }
+  gLegs = uLegs;
   if (uTrueScale > 0.5) {
     vec3 rd = n;
     for (int s = 0; s < 2; s++) {
@@ -970,6 +977,41 @@ void main() {
         }
       }
     }
+    for (int p = 0; p < 8; p++) {
+      if (p >= uPeerCount) break;
+      vec3 rel = uPeerRel[p];
+      float span = length(rel);
+      if (span > 400.0 * uShipHalf) continue;
+      float along = dot(rel, rd);
+      if (along < 0.0) continue;
+      if (length(rel - rd * along) > 3.0 * uShipHalf) continue;
+      gLegs = uPeerFx[p].z;
+      float tHit = -1.0;
+      float t = 0.0;
+      for (int k = 0; k < 40; k++) {
+        vec3 pnt = rd * t;
+        vec3 q = shipLocal(pnt - rel, uPeerFwd[p], uPeerUp[p]) / max(uShipHalf, 1e-12);
+        float d = starshipSdf(q) * uShipHalf;
+        if (d < uShipHalf * 0.02) { tHit = t; break; }
+        t += max(d, uShipHalf * 0.04);
+        if (t > length(rel) + 8.0 * uShipHalf) break;
+      }
+      if (tHit > 0.0) {
+        vec3 q = shipLocal(rd * tHit - rel, uPeerFwd[p], uPeerUp[p]) / max(uShipHalf, 1e-12);
+        vec3 c = starshipShade(q, shipLocal(rd, uPeerFwd[p], uPeerUp[p]), uPeerFx[p].w);
+        if (uPeerFx[p].x > 0.02 && q.z < -0.62) c += vec3(1.0, 0.55, 0.22) * (1.4 * uPeerFx[p].x);
+        col = c * 1.4;
+        tr = 0.0;
+      } else if (uPeerFx[p].x > 0.02 || uPeerFx[p].y > 0.02) {
+        float along = dot(rel, rd);
+        if (along > 0.0) {
+          vec3 miss = rel - rd * along;
+          float plume = exp(-dot(miss, miss) / max(uShipHalf * uShipHalf * 0.08, 1e-20));
+          col += vec3(1.0, 0.62, 0.28) * plume * (0.8 * uPeerFx[p].x + 0.45 * uPeerFx[p].y);
+        }
+      }
+    }
+    gLegs = uLegs;
   }
   if (uDust > 0.02) {
     // Keep the plume under the hull. The cockpit camera sits on the ship, so a plume centred on the camera would wash out the whole sky.

@@ -49,6 +49,8 @@ export interface Settings {
   showJets: boolean
   /** First-person cockpit interior for John and Mary. Free orbit stays unobstructed. */
   cockpit: boolean
+  /** Shared Sgr A* room. Solo Lab keeps its own clock, warp, and mass controls. */
+  multiplayer: boolean
 }
 
 export const defaults: Settings = {
@@ -82,6 +84,7 @@ export const defaults: Settings = {
   showErgo: false,
   showJets: true,
   cockpit: true,
+  multiplayer: false,
 }
 
 type Listener = () => void

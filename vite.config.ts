@@ -6,5 +6,8 @@ export default defineConfig({
   base: '/',
   plugins: [react()],
   build: { target: 'es2022', chunkSizeWarningLimit: 900 },
-  server: { watch: { ignored: ['**/claude_build.log', '**/.tmp/**', '**/screenshots/**'] } },
+  server: {
+    watch: { ignored: ['**/claude_build.log', '**/.tmp/**', '**/screenshots/**'] },
+    proxy: { '/ws': { target: 'ws://127.0.0.1:8787', ws: true } },
+  },
 })
