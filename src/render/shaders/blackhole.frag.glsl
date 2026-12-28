@@ -371,27 +371,30 @@ float terrain(vec3 dir, float seed, float ice) {
   return 0.62 * (sum / normSum) + 0.28 * (ridge - 0.45) + bowl + grit;
 }
 float starshipSdf(vec3 q) {
-  // Local frame: +z nose, units of half-length. ~50 m craft.
-  float body = length(vec2(q.x, q.y)) - 0.16;
-  body = max(body, abs(q.z) - 0.72);
-  float nose = length(vec2(length(q.xy) - 0.02, q.z - 0.72)) - 0.16;
-  nose = max(nose, 0.72 - q.z);
-  float skirt = max(length(q.xy) - 0.20, abs(q.z + 0.78) - 0.10);
-  float flapF = max(abs(q.y) - 0.03, max(abs(q.x) - 0.34, abs(q.z - 0.42) - 0.10));
-  float flapA = max(abs(q.y) - 0.035, max(abs(q.x) - 0.40, abs(q.z + 0.48) - 0.12));
+  // Local frame: +z nose, units of half-length. 50 m tall, 9 m diameter.
+  float body = length(vec2(q.x, q.y)) - 0.18;
+  body = max(body, abs(q.z + 0.16) - 0.70);
+  float noseT = clamp((q.z - 0.42) / 0.58, 0.0, 1.0);
+  float noseR = mix(0.18, 0.012, noseT * noseT * (3.0 - 2.0 * noseT));
+  float nose = length(vec2(q.x, q.y)) - noseR;
+  nose = max(nose, 0.42 - q.z);
+  nose = max(nose, q.z - 1.0);
+  float skirt = max(length(vec2(q.x, q.y)) - 0.20, abs(q.z + 0.90) - 0.07);
+  float flapF = max(abs(q.y) - 0.016, max(abs(q.x) - 0.34, abs(q.z - 0.52) - 0.07));
+  float flapA = max(abs(q.y) - 0.02, max(abs(q.x) - 0.42, abs(q.z + 0.68) - 0.14));
   float hull = min(min(body, nose), min(skirt, min(flapF, flapA)));
   if (gLegs < 0.02) return hull;
-  float drop = 0.22 * gLegs;
+  float drop = 0.28 * gLegs;
   float legs = 1e3;
   for (int i = 0; i < 4; i++) {
     float sx = (i == 0 || i == 3) ? -1.0 : 1.0;
     float sz = (i < 2) ? -1.0 : 1.0;
-    vec3 a = vec3(sx * 0.16, -0.12, sz * 0.42);
-    vec3 b = vec3(sx * 0.28, -0.12 - drop, sz * 0.55);
+    vec3 a = vec3(sx * 0.14, -0.10, -0.72 + sz * 0.08);
+    vec3 b = vec3(sx * 0.26, -0.10 - drop, -0.86 + sz * 0.06);
     vec3 pa = q - a, ba = b - a;
     float h = clamp(dot(pa, ba) / max(dot(ba, ba), 1e-5), 0.0, 1.0);
-    legs = min(legs, length(pa - ba * h) - 0.025);
-    legs = min(legs, length(q - b) - 0.045);
+    legs = min(legs, length(pa - ba * h) - 0.022);
+    legs = min(legs, length(q - b) - 0.04);
   }
   return min(hull, legs);
 }
@@ -403,11 +406,17 @@ vec3 starshipShade(vec3 q, vec3 rd, float accentSel) {
   vec3 hull = vec3(0.90, 0.91, 0.93);
   vec3 accent = accentSel > 0.5 ? vec3(0.25, 0.55, 1.0) : vec3(1.0, 0.32, 0.22);
   vec3 c = hull * (0.18 + 0.82 * key) + hull * pow(1.0 - abs(dot(n, rd)), 3.0) * 0.35;
-  float stripe = smoothstep(0.035, 0.0, abs(q.y - 0.12)) * step(abs(q.z), 0.62);
-  c = mix(c, accent, stripe * 0.85);
-  float win = step(0.55, q.z) * step(q.z, 0.78) * step(abs(q.x), 0.08) * step(0.10, q.y);
+  float tiles = smoothstep(0.04, -0.02, q.y) * step(q.z, 0.42) * step(-0.86, q.z);
+  c = mix(c, vec3(0.035, 0.038, 0.042), tiles * 0.94);
+  float flap = step(0.19, abs(q.x)) * (step(abs(q.z - 0.52), 0.08) + step(abs(q.z + 0.68), 0.15));
+  c = mix(c, vec3(0.12, 0.13, 0.15), flap * 0.85);
+  float stripe = smoothstep(0.03, 0.0, abs(q.x - 0.17)) * step(abs(q.z), 0.55) * step(0.0, q.y);
+  c = mix(c, accent, stripe * 0.9);
+  float win = step(0.62, q.z) * step(q.z, 0.82) * step(abs(q.x), 0.07) * step(0.08, q.y);
   c += vec3(0.35, 0.55, 0.8) * win * 0.8;
-  c += accent * 2.4 * smoothstep(0.02, 0.0, abs(length(q.xy) - 0.15)) * smoothstep(-0.55, -0.7, -q.z);
+  float bell = smoothstep(0.16, 0.02, length(q.xy)) * smoothstep(-0.78, -0.92, q.z);
+  c = mix(c, vec3(0.18, 0.2, 0.24), bell);
+  c += accent * 1.6 * bell;
   return c;
 }
 vec3 shipLocal(vec3 rel, vec3 fwd, vec3 up) {
@@ -965,7 +974,7 @@ void main() {
       if (tHit > 0.0) {
         vec3 q = shipLocal(rd * tHit - rel, fwd, upv) / max(uShipHalf, 1e-12);
         vec3 c = starshipShade(q, shipLocal(rd, fwd, upv), s == 0 ? 1.0 : 0.0);
-        if (s == 0 && uMainBurn > 0.02 && q.z < -0.62) c += vec3(1.0, 0.55, 0.22) * (1.4 * uMainBurn);
+        if (s == 0 && uMainBurn > 0.02 && q.z < -0.78) c += vec3(0.55, 0.78, 1.0) * (1.8 * uMainBurn);
         col = c * 1.4;
         tr = 0.0;
       } else if (s == 0 && (uMainBurn > 0.02 || length(uRcs) > 0.02)) {
@@ -973,7 +982,9 @@ void main() {
         if (along > 0.0) {
           vec3 miss = rel - rd * along;
           float plume = exp(-dot(miss, miss) / max(uShipHalf * uShipHalf * 0.08, 1e-20));
-          col += vec3(1.0, 0.62, 0.28) * plume * (0.8 * uMainBurn + 0.45 * length(uRcs));
+          float diamond = 0.65 + 0.35 * sin(along / max(uShipHalf, 1e-12) * 18.0);
+          col += vec3(0.62, 0.82, 1.0) * plume * diamond * (1.1 * uMainBurn + 0.35 * length(uRcs));
+          col += vec3(0.85, 0.92, 1.0) * plume * 0.35 * length(uRcs);
         }
       }
     }
