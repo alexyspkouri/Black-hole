@@ -168,10 +168,13 @@ vec3 sky(vec3 d, float w, float g) {
   // Soft rolloff keeps headlight beaming visible without turning the sky into a white sheet.
   float g4 = g4raw / (1.0 + g4raw / 36.0);
   vec3 col;
+  float skyLum = 0.0;
   if (uSkyReady > 0.5) {
     vec3 rest = max(bbColor(6200.0), vec3(0.04));
     vec3 shift = bbColor(6200.0 * g) / rest;
-    col = skyMap(d) * shift;
+    vec3 sampleCol = skyMap(d);
+    skyLum = dot(sampleCol, vec3(0.2126, 0.7152, 0.0722));
+    col = sampleCol * shift;
     col = pow(max(col, vec3(0.0)), vec3(0.82)) * 2.4;
   } else {
   col = starLayer(d, 26.0, w, g, 1u, 0.3, 4.0);
@@ -211,7 +214,14 @@ vec3 sky(vec3 d, float w, float g) {
   float neb = pow(fbm(d * 2.4 + 9.0), 3.0) * exp(-lat * lat * 8.0);
   col += vec3(0.35, 0.18, 0.55) * neb * 0.22;
   }
-  vec3 tinted = col * g4 * uSkyGain;
+  // Unresolved mip haze must not ride g^4 into a gray sheet. Stars and dust lanes still beam.
+  float beam = g4;
+  if (uSkyReady > 0.5 && g4 > 1.0) beam = mix(1.0, g4, smoothstep(0.012, 0.048, skyLum));
+  vec3 tinted = col * beam * uSkyGain;
+  if (uSkyReady > 0.5 && g4 > 1.0) {
+    // Keep a beamed Milky Way bright without clipping the band into a white sheet.
+    tinted = tinted / (1.0 + tinted);
+  }
   if (uBand > 0.5 && uBand < 1.5) tinted = mix(tinted, tinted.gbr * vec3(1.1, 0.7, 0.25), 0.55);
   if (uBand > 1.5 && uBand < 2.5) tinted = vec3(dot(tinted, vec3(0.4, 0.4, 0.2))) * vec3(1.0, 0.55, 0.18);
   if (uBand > 2.5) tinted *= vec3(0.45, 0.7, 1.2);
