@@ -64,6 +64,7 @@ export class LabRenderer {
   readonly mobile = isMobile()
   scale = 1
   fps = 60
+  private johnExposure = 1
   private sim: Simulation
   private cam = new Camera()
   private scene = new Scene()
@@ -224,6 +225,20 @@ export class LabRenderer {
     return { pos, ...b, e, ur, fov: l.fov }
   }
 
+  /** John's camera eases exposure with speed and the Doppler shift in the look direction. */
+  private johnGain(c: ViewCamera) {
+    const sim = this.sim
+    const speed = sim.canPilot ? localSpeed(sim.johnVelocity(), sim.johnPos, 1, settings.get().spin).v : Math.min(0.95, Math.abs(c.ur) / Math.max(c.e, 0.2))
+    const vel = sim.canPilot ? sim.johnVelocity() : [1, c.ur, 0, 0]
+    const vhat: Vec3 = [vel[1], vel[2], vel[3]]
+    const vn = Math.hypot(...vhat) || 1
+    const mu = (c.fwd[0] * vhat[0] + c.fwd[1] * vhat[1] + c.fwd[2] * vhat[2]) / vn
+    const doppler = Math.sqrt(Math.max(1 - speed * speed, 0.04)) / Math.max(1 - speed * mu, 0.08)
+    const target = Math.min(Math.max(1 / Math.pow(Math.max(doppler, 0.35), 1.35), 0.16), 1.35)
+    this.johnExposure += (target - this.johnExposure) * 0.08
+    return this.johnExposure
+  }
+
   private markerBeta(pane: Pane, c: ViewCamera): Vec3 {
     const s = settings.get()
     if (pane === 'mary') return scale(norm(c.pos), Math.max(-0.95, Math.min(0.95, c.ur / Math.max(c.e, 0.2))))
@@ -279,7 +294,10 @@ export class LabRenderer {
     else {
       const hi = this.mobile ? Math.min(dpr, 1.2) : 1
       const lo = this.mobile ? 0.5 : 0.45
-      if (dt > 0.25) return
+      if (dt > 0.25) {
+        this.scale = Math.max(lo, this.scale * 0.75)
+        return
+      }
       if (dt > 1 / 45) this.slow++
       else this.slow = Math.max(0, this.slow - 1)
       if (dt < 1 / 56) this.fast++
@@ -300,7 +318,7 @@ export class LabRenderer {
     if (s.quality === 'ultra') return { steps: m ? 240 : 450, kappa: m ? 0.05 : 0.035, disk: m ? 5 : 8 }
     if (s.quality === 'high') return { steps: m ? 200 : 360, kappa: m ? 0.06 : 0.045, disk: m ? 4 : 6 }
     const spin = (settings.get().spin ?? 0) > 0.001
-    if (spin) return { steps: m ? 110 : 200, kappa: m ? 0.09 : 0.07, disk: m ? 3 : 4 }
+    if (spin) return { steps: m ? 72 : 128, kappa: m ? 0.12 : 0.09, disk: m ? 2 : 3 }
     return { steps: m ? 150 : 280, kappa: m ? 0.085 : 0.06, disk: m ? 3 : 5 }
   }
 
@@ -349,8 +367,9 @@ export class LabRenderer {
       u.uRout.value = sim.band.rout
     }
     u.uDiskTemp.value = s.diskTemp
-    u.uDiskGain.value = 1.15
+    u.uDiskGain.value = s.spin > 0.001 && s.lamMilli === 0 ? 1.55 : 1.15
     u.uSpin.value = s.lamMilli === 0 ? s.spin : 0
+    if (u.uSpin.value > 0.001) this.scale = Math.min(this.scale, this.mobile ? 0.55 : 0.7)
     u.uBand.value = s.band === 'infrared' ? 1 : s.band === 'radio' ? 2 : s.band === 'xray' ? 3 : 0
     const tide = tidal(Math.max(sim.maryR(sim.T), 0.08), g.lam, s.massSun).radial
     u.uStretch.value = 1 + Math.max(0, Math.min(2.4, Math.log10(Math.max(tide, 1e-8)) / 5))
@@ -423,7 +442,7 @@ export class LabRenderer {
       objs.forEach((o, i) => (u.uObjP.value as Vector4[])[i].set(o.e, o.before ? 1 : 0, o.after ? 1 : 0, o.id === own || (o.id === 'pulse' && own && o.type === (own === 'mary' ? 4 : 5)) ? 1 : 0))
       // Mary never sees her own hull; John at 3M sees his once light has gone round the hole.
       u.uSelfSkip.value = p.pane === 'mary' ? 1e9 : 2
-      u.uGain.value = p.pane === 'mary' ? maryGain(c) : 1
+      u.uGain.value = p.pane === 'mary' ? maryGain(c) : p.pane === 'john' ? this.johnGain(c) : 1
       u.uHorizonMode.value = Math.hypot(...c.pos) < sim.rh ? 0 : u.uHorizonMode.value
       this.pass(this.bh, this.hdr)
     })

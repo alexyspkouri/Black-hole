@@ -151,7 +151,9 @@ vec3 starLayer(vec3 d, float N, float w, float g, uint seed, float density, floa
 }
 
 vec3 sky(vec3 d, float w, float g) {
-  float g4 = min(g * g * g * g, 400.0);
+  float g4raw = g * g * g * g;
+  // Soft rolloff keeps headlight beaming visible without turning the sky into a white sheet.
+  float g4 = g4raw / (1.0 + g4raw / 36.0);
   vec3 col = starLayer(d, 26.0, w, g, 1u, 0.3, 4.0);
   col += starLayer(d, 70.0, w, g, 2u, 0.4, 1.1);
   col += starLayer(d, 170.0, w, g, 3u, 0.35, 0.5);
@@ -188,12 +190,12 @@ vec3 sky(vec3 d, float w, float g) {
   }
   float neb = pow(fbm(d * 2.4 + 9.0), 3.0) * exp(-lat * lat * 8.0);
   col += vec3(0.35, 0.18, 0.55) * neb * 0.22;
-  col += vec3(0.0016, 0.002, 0.0034);
   vec3 tinted = col * g4 * uSkyGain;
   if (uBand > 0.5 && uBand < 1.5) tinted = mix(tinted, tinted.gbr * vec3(1.1, 0.7, 0.25), 0.55);
   if (uBand > 1.5 && uBand < 2.5) tinted = vec3(dot(tinted, vec3(0.4, 0.4, 0.2))) * vec3(1.0, 0.55, 0.18);
   if (uBand > 2.5) tinted *= vec3(0.45, 0.7, 1.2);
-  return tinted;
+  // Empty space stays dark even when the stars blueshift.
+  return tinted + vec3(0.0016, 0.002, 0.0034);
 }
 
 // ---------------- accretion disk ----------------
@@ -253,16 +255,22 @@ void diskSegment(vec3 x0, vec3 x1, vec3 p, float T0, float T1, float E, float ji
     float gas = n.x * 0.62 + n.y * 0.38;
     float dens = exp(-v * v) * edge * (0.05 + 2.4 * pow(smoothstep(0.28, 0.80, gas), 1.5));
     if (dens < 0.002) continue;
-    // Circular geodesic emitter: u^t = (1-3M/r)^(-1/2), angular velocity om about -y
-    float ut = 1.0 / sqrt(max(1.0 - 3.0 * uM / r, 0.02));
+    // Circular emitter. Schwarzschild uses u^t = (1-3M/r)^(-1/2); Kerr uses the equatorial circular orbit.
+    float r15 = pow(r, 1.5);
+    float kerrDen = r * r * r - 3.0 * uM * r * r + 2.0 * uSpin * sqrt(uM) * r15;
+    float ut = uSpin > 0.001
+      ? (r15 + uSpin * sqrt(uM)) / sqrt(max(kerrDen, 0.08))
+      : 1.0 / sqrt(max(1.0 - 3.0 * uM / r, 0.02));
     float Lz = x.z * p.x - x.x * p.z;
-    float g = 1.0 / max(ut * (E - om * Lz), 0.02);
-    float T4 = ntFlux(6.0 * r / uRin) * uDiskNorm;
-    float Tem = uDiskTemp * pow(T4, 0.25) * (0.86 + 0.28 * n.y);
+    float g = 1.0 / max(ut * (E - om * Lz), 0.08);
+    g = clamp(g, 0.05, 3.2);
+    float T4 = ntFlux(6.0 * r / max(uRin, 1.05)) * uDiskNorm;
+    float Tem = uDiskTemp * pow(max(T4, 0.0), 0.25) * (0.86 + 0.28 * n.y);
     float g2 = g * g;
+    float g4 = min(g2 * g2, 48.0);
     float opt = dens * dl * 2.4 / (0.045 * r);
     float ab = 1.0 - exp(-opt);
-    col += tr * ab * bandShade(Tem, g, T4 * g2 * g2 * uDiskGain * (0.25 + 1.6 * n.y * n.y));
+    col += tr * ab * bandShade(Tem, g, T4 * g4 * uDiskGain * (0.25 + 1.6 * n.y * n.y));
     tr *= 1.0 - ab * 0.94;
   }
 }
@@ -475,10 +483,11 @@ vec3 jetGlow(vec3 x0, vec3 x1, vec3 pdir) {
   float toward = xm.y > 0.0 ? 1.0 : -1.0;
   float mu = clamp(dot(normalize(pdir), vec3(0.0, toward, 0.0)), -0.95, 0.95);
   float beta = 0.92;
-  float gjet = 1.0 / max(1.0 - beta * mu, 0.08); // approaching jet brighter
+  float gjet = 1.0 / max(1.0 - beta * mu, 0.18); // approaching jet brighter
   float beam = gjet * gjet * gjet;
+  beam = beam / (1.0 + beam / 6.0);
   float spin2 = uSpin * uSpin;
-  return bandShade(18000.0, 1.0, 1.0) * dens * spin2 * beam * 0.55;
+  return bandShade(18000.0, 1.0, 1.0) * dens * spin2 * beam * 0.16;
 }
 
 float ergoShell(vec3 x) {
@@ -505,9 +514,10 @@ void main() {
   vec4 kmom = vec4(0.0);
   bool kerr = uSpin > 0.001;
   if (kerr) {
-    vec4 kfut = uTetT - n.x * uTetR - n.y * uTetU - n.z * uTetF;
-    kmom = -lowerKS(kfut, x); // trace into the past
-    E = max(-kmom.x, 0.02);
+    // Look direction n: the past ray leaves the camera along +n, toward the scene.
+    vec4 kfut = uTetT + n.x * uTetR + n.y * uTetU + n.z * uTetF;
+    kmom = -lowerKS(kfut, x);
+    E = clamp(abs(kmom.x), 0.08, 8.0);
     p = -raiseKS(kmom, x).yzw;
   }
 
@@ -542,6 +552,7 @@ void main() {
     if (kerr) {
       x1 = x; p1 = p; T1 = T;
       vec4 m = kmom;
+      ds = st / max(length(raiseKS(kmom, x).yzw), 1e-4);
       kerrStep(x1, m, T1, ds);
       kmom = m;
       p1 = -raiseKS(kmom, x1).yzw;

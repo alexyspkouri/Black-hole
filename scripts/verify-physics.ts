@@ -194,6 +194,14 @@ check('Kerr horizon a=0.998', kerrHorizon(1, 0.998), 1 + Math.sqrt(1 - 0.998 ** 
 check('equatorial ergosphere', ergosphereRadius(1, 0.9, 0), 2, 1e-12)
 check('polar ergosphere equals horizon', ergosphereRadius(1, 0.9, 1), kerrHorizon(1, 0.9), 1e-12)
 check('Schwarzschild ISCO', kerrIsco(1, 0), 6, 1e-9)
+{
+  const kerrUt = (r: number, a: number) => {
+    const r15 = r ** 1.5
+    return (r15 + a) / Math.sqrt(r ** 3 - 3 * r ** 2 + 2 * a * r15)
+  }
+  check('Kerr circular u^t matches Schwarzschild at a=0, r=6', kerrUt(6, 0), 1 / Math.sqrt(0.5), 1e-9)
+  assert('Kerr circular u^t stays finite inside r=3 for a=0.9', Number.isFinite(kerrUt(1.6, 0.9)) && kerrUt(1.6, 0.9) > 1)
+}
 check('prograde ISCO a=0.998', kerrIsco(1, 0.998), 1.23697, 2e-3)
 assert('prograde ISCO shrinks with spin', kerrIsco(1, 0.998) < kerrIsco(1, 0.7) && kerrIsco(1, 0.7) < kerrIsco(1, 0))
 assert('frame dragging vanishes at a=0', Math.abs(frameDragOmega(4, Math.PI / 2, 1, 0)) < 1e-12)

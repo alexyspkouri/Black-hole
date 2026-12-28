@@ -33,43 +33,64 @@ main { position: relative; flex: 1; min-width: 0; }
 .cockpitGlass {
   position: absolute; inset: 0;
   background:
-    radial-gradient(ellipse at 50% 42%, transparent 46%, rgba(4, 6, 10, 0.18) 78%, rgba(2, 3, 6, 0.42) 100%),
-    linear-gradient(180deg, rgba(180, 210, 255, 0.05), transparent 18%, transparent 78%, rgba(255, 186, 110, 0.04));
-  box-shadow: inset 0 0 40px rgba(0, 0, 0, 0.28);
+    radial-gradient(ellipse at 50% 40%, transparent 42%, rgba(8, 12, 18, 0.08) 70%, rgba(2, 3, 6, 0.28) 100%),
+    linear-gradient(115deg, rgba(190, 220, 255, 0.10), transparent 22%, transparent 70%, rgba(255, 176, 96, 0.07)),
+    linear-gradient(180deg, rgba(255,255,255,0.05), transparent 16%);
+  box-shadow: inset 0 0 48px rgba(0, 0, 0, 0.34);
 }
-.cockpit.mary.warn .cockpitGlass { box-shadow: inset 0 0 50px rgba(250, 178, 25, 0.18); }
-.cockpit.mary.red .cockpitGlass { box-shadow: inset 0 0 60px rgba(229, 72, 77, 0.28); }
-.cockpitFrame {
-  position: absolute; inset: 0; width: 100%; height: 100%;
-  transform: translate(calc(var(--yaw, 0) * -10px), calc(var(--pitch, 0) * 8px));
+.cockpitShade {
+  position: absolute; inset: 0;
+  background: radial-gradient(ellipse at calc(50% + var(--yaw, 0) * 8%) calc(42% + var(--pitch, 0) * 6%), transparent 36%, rgba(0,0,0,0.16) 100%);
+  mix-blend-mode: multiply;
 }
-.cockpit .strut { fill: #1a1e27; stroke: #8d97a8; stroke-width: 0.35; }
-.cockpit.john .strut { fill: #171b24; stroke: #c5cedb; }
-.cockpit.mary .strut { fill: #1c1714; stroke: #e0b27a; }
-.cockpit .dashPlate { fill: #10141c; }
-.cockpit .trim { fill: none; stroke: rgba(230, 236, 245, 0.55); stroke-width: 0.45; }
-.cockpit.mary .trim { stroke: rgba(255, 196, 120, 0.7); }
+.cockpit.mary.warn .cockpitGlass { box-shadow: inset 0 0 54px rgba(250, 178, 25, 0.2); }
+.cockpit.mary.red .cockpitGlass { box-shadow: inset 0 0 64px rgba(229, 72, 77, 0.3); }
+.cockpitFrame, .hudReticle, .cockpitDash {
+  transform: translate(calc(var(--yaw, 0) * -12px), calc(var(--pitch, 0) * 9px));
+}
+.cockpitFrame { position: absolute; inset: -2%; width: 104%; height: 104%; }
+.cockpit .hull { stroke: rgba(210, 220, 232, 0.28); stroke-width: 0.25; }
+.cockpit.mary .hull { stroke: rgba(232, 196, 150, 0.32); }
+.cockpit .coaming { stroke: rgba(255,255,255,0.08); stroke-width: 0.2; }
+.cockpit .bevel { opacity: 0.85; }
+.cockpit .seam, .cockpit .rail, .cockpit .rib { fill: none; stroke: rgba(230, 236, 245, 0.38); stroke-width: 0.28; }
+.cockpit.mary .seam, .cockpit.mary .rib { stroke: rgba(255, 196, 120, 0.42); }
+.cockpit .rail { stroke-width: 0.7; stroke: rgba(160, 190, 220, 0.45); }
+.cockpit .fastener { fill: #9aa6b6; stroke: #0b0d12; stroke-width: 0.15; }
+.cockpit.mary .fastener { fill: #c4a27a; }
+.hudReticle {
+  position: absolute; left: 50%; top: 42%; width: 54px; height: 54px; margin: -27px 0 0 -27px;
+  border: 1px solid rgba(170, 220, 255, 0.35); border-radius: 50%;
+  box-shadow: 0 0 0 8px rgba(170, 220, 255, 0.04), inset 0 0 12px rgba(170, 220, 255, 0.08);
+}
+.hudReticle::before, .hudReticle::after { content: ''; position: absolute; background: rgba(170, 220, 255, 0.45); }
+.hudReticle::before { left: 50%; top: -8px; width: 1px; height: 70px; }
+.hudReticle::after { top: 50%; left: -8px; height: 1px; width: 70px; }
 .cockpitDash {
-  position: absolute; left: 8%; right: 8%; bottom: 3.5%;
+  position: absolute; left: 7%; right: 7%; bottom: 58px;
   display: flex; gap: 6px; align-items: stretch; justify-content: center;
-  transform: translate(calc(var(--yaw, 0) * -6px), calc(var(--pitch, 0) * 4px));
 }
-.gaugeBlock, .annunc, .burnMeter {
-  background: rgba(8, 10, 14, 0.82); border: 1px solid rgba(160, 176, 198, 0.35);
-  border-radius: 6px; padding: 4px 7px; min-width: 52px;
+.mfd, .annunc, .thrustBars {
+  background: linear-gradient(180deg, rgba(16, 22, 30, 0.92), rgba(6, 8, 12, 0.94));
+  border: 1px solid rgba(150, 176, 204, 0.38);
+  border-radius: 5px; padding: 4px 7px; min-width: 58px;
   color: #d7e4f5; font-variant-numeric: tabular-nums;
+  box-shadow: inset 0 1px 0 rgba(255,255,255,0.08), 0 0 10px rgba(80, 140, 190, 0.08);
 }
-.cockpit.mary .gaugeBlock, .cockpit.mary .annunc, .cockpit.mary .burnMeter { border-color: rgba(224, 178, 122, 0.4); color: #ffe6c4; }
-.gaugeBlock span, .burnMeter span { display: block; font-size: 9px; letter-spacing: 0.08em; color: #8b97a8; }
-.gaugeBlock b { font-size: 12px; font-weight: 650; }
-.burnMeter { flex: 1; max-width: 120px; position: relative; overflow: hidden; }
-.burnMeter i { display: block; height: 6px; margin-top: 5px; border-radius: 3px; background: linear-gradient(90deg, #7ad0ff, #fff4d2); box-shadow: 0 0 8px rgba(140, 210, 255, 0.7); }
+.cockpit.mary .mfd, .cockpit.mary .annunc { border-color: rgba(224, 178, 122, 0.42); color: #ffe6c4; }
+.mfd span, .thrustBars span { display: block; font-size: 8.5px; letter-spacing: 0.1em; color: #8b97a8; }
+.mfd b { font-size: 12px; font-weight: 650; }
+.thrustBars { display: flex; gap: 4px; align-items: flex-end; min-width: 92px; }
+.thrustBars div { width: 16px; height: 28px; display: flex; flex-direction: column; justify-content: flex-end; align-items: center; }
+.thrustBars i { display: block; width: 8px; border-radius: 2px 2px 0 0; background: #3a4658; }
+.thrustBars .lit i { background: linear-gradient(180deg, #fff4d2, #7ad0ff); box-shadow: 0 0 8px rgba(140, 210, 255, 0.7); }
 .annunc { font-size: 10px; font-weight: 700; letter-spacing: 0.06em; display: grid; place-items: center; }
 .annunc.warn { color: #fab219; border-color: #fab219; box-shadow: 0 0 10px rgba(250, 178, 25, 0.35); }
 .annunc.hot { color: #ff8d8d; border-color: #e5484d; box-shadow: 0 0 12px rgba(229, 72, 77, 0.45); }
-.cockpit.john { filter: drop-shadow(calc(var(--ex, 0) * var(--burn, 0) * 8px) calc(var(--ey, 0) * var(--burn, 0) * -8px) calc(var(--burn, 0) * 12px) rgba(255, 170, 90, 0.4)); }
+.cockpit.john { filter: drop-shadow(calc(var(--ex, 0) * var(--burn, 0) * 8px) calc(var(--ey, 0) * var(--burn, 0) * -8px) calc(var(--burn, 0) * 14px) rgba(255, 170, 90, 0.42)); }
 .app.cockpitOn .telemetry { bottom: 118px; }
-.app.cockpitOn .thrustPad { bottom: 128px; }
+.app.cockpitOn .thrustPad { bottom: 168px; }
+.app.cockpitOn .flightBar { top: 128px; }
 .viewport canvas:active { cursor: grabbing; }
 .fatal { position: absolute; inset: 0; display: grid; place-items: center; padding: 24px; text-align: center; background: var(--bg); }
 
@@ -230,9 +251,14 @@ td:first-child { text-align: left; color: var(--muted); font-weight: 400; }
   .app.cockpitOn .telemetry { bottom: 132px; }
   .app.cockpitOn .thrustPad { bottom: 148px; }
   .app.cockpitOn.open .thrustPad { bottom: calc(44dvh + 96px); }
-  .cockpitDash { left: 4%; right: 4%; bottom: 2.5%; gap: 4px; }
-  .gaugeBlock, .annunc, .burnMeter { min-width: 0; padding: 3px 5px; }
-  .gaugeBlock b { font-size: 11px; }
+  .cockpitDash { left: 3%; right: 3%; bottom: 52px; gap: 3px; flex-wrap: wrap; }
+  .app.cockpitOn .flightBar { top: 214px; }
+  .app.cockpitOn .telemetry { display: none; }
+  .app.cockpitOn .thrustPad { right: 8px; left: auto; bottom: 118px; width: 118px; }
+  .app.cockpitOn .thrustRead { display: none; }
+  .mfd, .annunc, .thrustBars { min-width: 0; padding: 3px 5px; }
+  .mfd b { font-size: 11px; }
+  .hudReticle { width: 40px; height: 40px; margin: -20px 0 0 -20px; }
 }
 @media (max-height: 500px) {
   header { flex-direction: row; flex-wrap: nowrap; align-items: center; gap: 8px; }
