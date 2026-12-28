@@ -67,10 +67,16 @@ export function applyUrl() {
   put('rate', num('rate', 0.1, 1e5))
   const mass = num('mass', 1, 1e12)
   if (mass !== undefined) extra.massSun = mass
+  const spin = num('spin', 0, 0.998)
+  if (spin !== undefined) extra.spin = spin
+  put('band', pick('band', ['visible', 'infrared', 'radio', 'xray'] as const))
+  put('flightMode', pick('fly', ['point', 'locked'] as const))
   if (q.get('mass') === '10') extra.massSun = 10
   if (q.get('rt') === '0') extra.realtime = false
   if (q.get('rt') === '1') extra.realtime = true
   if (q.get('lapse') === '1') extra.hawkingLapse = true
   if (q.get('scope') === '1') extra.telescope = true
+  if (q.get('cockpit') === '0') extra.cockpit = false
+  if (q.get('cockpit') === '1') extra.cockpit = true
   startExperiment(pick('exp', ['none', 'clocks', 'tether', 'missile', 'tidal', 'photon', 'lambda'] as const) ?? 'none', extra)
 }

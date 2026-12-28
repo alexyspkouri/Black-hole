@@ -1,10 +1,14 @@
 // Numerical checks of the physics core against closed-form GR results. Run: npm test
 import {
   arrivalTimes, dTdTau, dTds, dot, cross, fOf, horizonRadius, imageDirection, integrateNull, integrateRadial, len, lookup,
-  nullSlope, onePlusZJohnToMary, onePlusZMaryToJohn, photonFromObserver, scale, stableDiskBand, traceStep, type Vec3,
+  nullSlope, onePlusZJohnToMary, onePlusZMaryToJohn, photonFromObserver, scale, stableDiskBand, traceStep, unaberrate, type Vec3,
 } from '../src/physics/metric.ts'
 import { PAGE_TIME, hawkingTemperature, MSUN, tetherTension, accelPerM, tidal, evaporationTime, YEAR, interiorFallSeconds, secondsPerM } from '../src/physics/units.ts'
 import { hoverAccel, hoverState, MAX_THRUST, stepFlight } from '../src/physics/thrust.ts'
+import {
+  ergosphereRadius, frameDragOmega, hoverShip, kerrConstants, kerrHorizon, kerrIsco, ksRadius, stepShip3,
+} from '../src/physics/kerr.ts'
+import { diskTempForMass, observedTemperature, passbandResponse } from '../src/physics/units.ts'
 
 let failed = 0
 function check(name: string, got: number, want: number, tol: number) {
@@ -136,6 +140,23 @@ assert('outward light inside horizon still moves inward', nullSlope(1.9, 1, g) <
   const e = Math.sqrt(fOf(30, g))
   const d = imageDirection(cam, 0, e, 0, () => tgt, g)
   assert('image direction solver converges and bends light outward', !!d && Math.atan2(d[1], -d[0]) > Math.atan2(11, 36))
+  const flown: Vec3 = [2, 5, 12]
+  const radialGuess = scale([1, 0, 0], len(flown))
+  const d3 = imageDirection(cam, 0, e, 0, () => flown, g)
+  const dAxis = imageDirection(cam, 0, e, 0, () => radialGuess, g)
+  assert('3D marker target is not the old radial-axis position', !!d3 && !!dAxis && len([d3[0] - dAxis[0], d3[1] - dAxis[1], d3[2] - dAxis[2]]) > 0.05)
+  const beta: Vec3 = [0.4, 0.1, -0.2]
+  const nLook = scale([0.2, 0.3, 0.93], 1 / len([0.2, 0.3, 0.93]))
+  const b = Math.sqrt(Math.min(beta[0] ** 2 + beta[1] ** 2 + beta[2] ** 2, 0.96))
+  const bh = scale(beta, 1 / len(beta))
+  const gam = 1 / Math.sqrt(1 - b * b)
+  const nb = nLook[0] * bh[0] + nLook[1] * bh[1] + nLook[2] * bh[2]
+  const aberrated = scale(
+    [nLook[0] + ((gam - 1) * nb + gam * b) * bh[0], nLook[1] + ((gam - 1) * nb + gam * b) * bh[1], nLook[2] + ((gam - 1) * nb + gam * b) * bh[2]],
+    1 / len([nLook[0] + ((gam - 1) * nb + gam * b) * bh[0], nLook[1] + ((gam - 1) * nb + gam * b) * bh[1], nLook[2] + ((gam - 1) * nb + gam * b) * bh[2]]),
+  )
+  const back = unaberrate(aberrated, beta)
+  assert('marker unaberration recovers the screen look direction', len([back[0] - nLook[0], back[1] - nLook[1], back[2] - nLook[2]]) < 1e-6)
 }
 
 // --- SdS / misc ---
@@ -166,6 +187,40 @@ assert('real-time step shrinks as mass grows', (1 / secondsPerM(6.5e9)) < (1 / s
   for (let i = 0; i < 80; i++) s = stepFlight(s, MAX_THRUST, 0.01, g)
   assert('max outward thrust inside the horizon still falls inward', s.r < r0 && s.ur < 0)
 }
+
+// --- Kerr spin ---
+check('Kerr horizon a=0', kerrHorizon(1, 0), 2, 1e-12)
+check('Kerr horizon a=0.998', kerrHorizon(1, 0.998), 1 + Math.sqrt(1 - 0.998 ** 2), 1e-12)
+check('equatorial ergosphere', ergosphereRadius(1, 0.9, 0), 2, 1e-12)
+check('polar ergosphere equals horizon', ergosphereRadius(1, 0.9, 1), kerrHorizon(1, 0.9), 1e-12)
+check('Schwarzschild ISCO', kerrIsco(1, 0), 6, 1e-9)
+{
+  const kerrUt = (r: number, a: number) => {
+    const r15 = r ** 1.5
+    return (r15 + a) / Math.sqrt(r ** 3 - 3 * r ** 2 + 2 * a * r15)
+  }
+  check('Kerr circular u^t matches Schwarzschild at a=0, r=6', kerrUt(6, 0), 1 / Math.sqrt(0.5), 1e-9)
+  assert('Kerr circular u^t stays finite inside r=3 for a=0.9', Number.isFinite(kerrUt(1.6, 0.9)) && kerrUt(1.6, 0.9) > 1)
+}
+check('prograde ISCO a=0.998', kerrIsco(1, 0.998), 1.23697, 2e-3)
+assert('prograde ISCO shrinks with spin', kerrIsco(1, 0.998) < kerrIsco(1, 0.7) && kerrIsco(1, 0.7) < kerrIsco(1, 0))
+assert('frame dragging vanishes at a=0', Math.abs(frameDragOmega(4, Math.PI / 2, 1, 0)) < 1e-12)
+assert('frame dragging is prograde for a>0', frameDragOmega(4, Math.PI / 2, 1, 0.8) > 0)
+{
+  let ship = hoverShip([12, 0.3, 0], 0, 0, 1, 0.6)
+  const c0 = kerrConstants(ship.pos, ship.u, 1, 0.6)
+  for (let i = 0; i < 240; i++) ship = stepShip3(ship, [0, 0, 0], 0.04, 1, 0.6)
+  const c1 = kerrConstants(ship.pos, ship.u, 1, 0.6)
+  check('3D Kerr energy conservation', c1.e, c0.e, 2e-4)
+  check('3D Kerr Lz conservation', c1.lz, c0.lz, 2e-4)
+  assert('frame dragging deflects a released ship', Math.abs(ship.pos[2]) > 1e-4)
+  assert('Kerr radius stays finite across the fall', ksRadius(ship.pos, 0.6) > 0.2)
+}
+check('disk temperature falls as M^{-1/4}', diskTempForMass(160) / diskTempForMass(10), 0.5, 1e-9)
+check('observed temperature scales with g', observedTemperature(6000, 0.25), 1500, 1e-12)
+assert('infrared still sees a redshifted 6000 K hull', passbandResponse(observedTemperature(6000, 0.08), 'infrared') > 0.9)
+assert('visible eyes lose a deeply redshifted hull', passbandResponse(observedTemperature(6000, 0.08), 'visible') < 0.4)
+assert('radio passband stays open', passbandResponse(20, 'radio') === 1)
 
 console.log(failed ? `\n${failed} check(s) FAILED` : '\nAll physics checks passed')
 process.exit(failed ? 1 : 0)

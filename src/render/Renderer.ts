@@ -6,8 +6,10 @@ import {
 import bhFrag from './shaders/blackhole.frag.glsl?raw'
 import { accumFrag, compositeFrag, downFrag, fullscreenVert, noiseBakeFrag, upFrag } from './shaders/post.ts'
 import { blackbodyTable } from './blackbody.ts'
-import { cross, fOf, imageDirection, norm, scale, type Vec3 } from '../physics/metric.ts'
-import { AXIS, SIDE, UP, WALL, johnCameraPos, type SimObject, type Simulation } from '../sim/Simulation.ts'
+import { cross, fOf, imageDirection, norm, scale, unaberrate, type Vec3 } from '../physics/metric.ts'
+import { buildTetrad, localSpeed, staticVelocity } from '../physics/kerr.ts'
+import { tidal } from '../physics/units.ts'
+import { AXIS, SIDE, UP, WALL, johnWorldPos, type SimObject, type Simulation } from '../sim/Simulation.ts'
 import { settings, type Settings } from '../sim/store.ts'
 
 const MAX_OBJ = 16
@@ -62,6 +64,7 @@ export class LabRenderer {
   readonly mobile = isMobile()
   scale = 1
   fps = 60
+  private johnExposure = 1
   private sim: Simulation
   private cam = new Camera()
   private scene = new Scene()
@@ -130,6 +133,10 @@ export class LabRenderer {
       uAxis: { value: new Vector3(...AXIS) }, uSide: { value: new Vector3(...SIDE) }, uUp: { value: new Vector3(...UP) },
       uSelfSkip: { value: 2 }, uCable: { value: new Vector2(0, -1) }, uCableBreak: { value: 0 }, uLoop: { value: 0 },
       uHorizonMode: { value: 0 }, uHawking: { value: new Vector2() }, uHolo: { value: new Vector2(0, 0.2) },
+      uSpin: { value: 0 }, uBand: { value: 0 }, uStretch: { value: 1 }, uJets: { value: 1 }, uErgo: { value: 0 },
+      uJohn3D: { value: 0 }, uJohnPos: { value: new Vector3() }, uBeta: { value: new Vector3() },
+      uTetT: { value: new Vector4(1, 0, 0, 0) }, uTetR: { value: new Vector4(0, 1, 0, 0) },
+      uTetU: { value: new Vector4(0, 0, 1, 0) }, uTetF: { value: new Vector4(0, 0, 0, 1) },
     })
     this.down = mat(downFrag, { tSrc: { value: null }, uTexel: { value: new Vector2() }, uFirst: { value: 0 } })
     this.up = mat(upFrag, { tSrc: { value: null }, uTexel: { value: new Vector2() }, uGain: { value: 1 } })
@@ -202,8 +209,8 @@ export class LabRenderer {
     let e: number
     let ur = 0
     if (pane === 'john') {
-      pos = johnCameraPos(sim.rJ, photon)
-      e = sim.canPilot ? sim.john.e : Math.sqrt(Math.max(fOf(sim.rJ, g), 1e-6))
+      pos = johnWorldPos(sim, photon)
+      e = sim.canPilot ? Math.max(sim.john.e, 0.2) : Math.sqrt(Math.max(fOf(sim.rJ, g), 1e-6))
       ur = sim.canPilot ? sim.john.ur : 0
     } else {
       const r = Math.max(sim.maryR(sim.T), 0.03)
@@ -213,16 +220,57 @@ export class LabRenderer {
     const f0 = norm(scale(pos, -1))
     const r0 = norm(cross(f0, [0, 1, 0]))
     const l = look[pane]
-    const b = rotate(f0, r0, cross(r0, f0), l.yaw, l.pitch)
+    const shake = this.cockpitShake(pane)
+    const b = rotate(f0, r0, cross(r0, f0), l.yaw + shake.yaw, l.pitch + shake.pitch)
     return { pos, ...b, e, ur, fov: l.fov }
+  }
+
+  /** John's camera eases exposure with speed and the Doppler shift in the look direction. */
+  private johnGain(c: ViewCamera) {
+    const sim = this.sim
+    const speed = sim.canPilot ? localSpeed(sim.johnVelocity(), sim.johnPos, 1, settings.get().spin).v : Math.min(0.95, Math.abs(c.ur) / Math.max(c.e, 0.2))
+    const vel = sim.canPilot ? sim.johnVelocity() : [1, c.ur, 0, 0]
+    const vhat: Vec3 = [vel[1], vel[2], vel[3]]
+    const vn = Math.hypot(...vhat) || 1
+    const mu = (c.fwd[0] * vhat[0] + c.fwd[1] * vhat[1] + c.fwd[2] * vhat[2]) / vn
+    const doppler = Math.sqrt(Math.max(1 - speed * speed, 0.04)) / Math.max(1 - speed * mu, 0.08)
+    const target = Math.min(Math.max(1 / Math.pow(Math.max(doppler, 0.35), 1.35), 0.16), 1.35)
+    this.johnExposure += (target - this.johnExposure) * 0.08
+    return this.johnExposure
+  }
+
+  private markerBeta(pane: Pane, c: ViewCamera): Vec3 {
+    const s = settings.get()
+    if (pane === 'mary') return scale(norm(c.pos), Math.max(-0.95, Math.min(0.95, c.ur / Math.max(c.e, 0.2))))
+    if (pane === 'john' && this.sim.canPilot) {
+      const sp = localSpeed(this.sim.johnVelocity(), this.sim.johnPos, 1, s.spin)
+      const v: Vec3 = [this.sim.johnVelocity()[1], this.sim.johnVelocity()[2], this.sim.johnVelocity()[3]]
+      const n = Math.hypot(...v) || 1
+      return scale(v, Math.min(sp.v, 0.95) / n)
+    }
+    return [0, 0, 0]
+  }
+
+  private cockpitShake(pane: Pane) {
+    const s = settings.get()
+    if (!s.cockpit || pane === 'free' || s.hawkingLapse) return { yaw: 0, pitch: 0 }
+    const t = this.clock
+    let amp = 0
+    if (pane === 'john') amp += Math.min(1, this.sim.johnJet) * 0.01
+    if (pane === 'mary') {
+      const tide = tidal(Math.max(this.sim.maryR(this.sim.T), 0.05), this.sim.geo.lam, s.massSun).radial
+      amp += Math.min(0.014, Math.max(0, Math.log10(Math.max(tide, 1e-4)) - 0.2) * 0.003)
+    }
+    if (amp < 1e-4) return { yaw: 0, pitch: 0 }
+    return { yaw: Math.sin(t * 37.0) * amp, pitch: Math.cos(t * 29.0) * amp * 0.7 }
   }
 
   private uploadObjects(objs: SimObject[]) {
     const u = this.bh.uniforms
     let dirty = false
     objs.slice(0, MAX_OBJ).forEach((o, i) => {
-      const jet = o.id === 'john' ? this.sim.johnJetState() : { throttle: 0, dir: 1 }
-      ;(u.uJet.value as Vector4[])[i].set(jet.throttle, jet.dir, 0, 0)
+      const jet = o.id === 'john' ? this.sim.johnJetState() : { throttle: 0, axis: [0, 0, 0] as [number, number, number] }
+      ;(u.uJet.value as Vector4[])[i].set(jet.throttle, jet.axis[0], jet.axis[1], jet.axis[2])
       ;(u.uObjT.value as Vector4[])[i].set(o.T0, o.T1, o.type, o.radius)
       if (this.rowKeys[i] !== o.key) {
         this.rowKeys[i] = o.key
@@ -246,7 +294,10 @@ export class LabRenderer {
     else {
       const hi = this.mobile ? Math.min(dpr, 1.2) : 1
       const lo = this.mobile ? 0.5 : 0.45
-      if (dt > 0.25) return
+      if (dt > 0.25) {
+        this.scale = Math.max(lo, this.scale * 0.75)
+        return
+      }
       if (dt > 1 / 45) this.slow++
       else this.slow = Math.max(0, this.slow - 1)
       if (dt < 1 / 56) this.fast++
@@ -266,6 +317,8 @@ export class LabRenderer {
     const m = this.mobile
     if (s.quality === 'ultra') return { steps: m ? 240 : 450, kappa: m ? 0.05 : 0.035, disk: m ? 5 : 8 }
     if (s.quality === 'high') return { steps: m ? 200 : 360, kappa: m ? 0.06 : 0.045, disk: m ? 4 : 6 }
+    const spin = (settings.get().spin ?? 0) > 0.001
+    if (spin) return { steps: m ? 72 : 128, kappa: m ? 0.12 : 0.09, disk: m ? 2 : 3 }
     return { steps: m ? 150 : 280, kappa: m ? 0.085 : 0.06, disk: m ? 3 : 5 }
   }
 
@@ -314,7 +367,16 @@ export class LabRenderer {
       u.uRout.value = sim.band.rout
     }
     u.uDiskTemp.value = s.diskTemp
-    u.uDiskGain.value = 1.15
+    u.uDiskGain.value = s.spin > 0.001 && s.lamMilli === 0 ? 1.55 : 1.15
+    u.uSpin.value = s.lamMilli === 0 ? s.spin : 0
+    if (u.uSpin.value > 0.001) this.scale = Math.min(this.scale, this.mobile ? 0.55 : 0.7)
+    u.uBand.value = s.band === 'infrared' ? 1 : s.band === 'radio' ? 2 : s.band === 'xray' ? 3 : 0
+    const tide = tidal(Math.max(sim.maryR(sim.T), 0.08), g.lam, s.massSun).radial
+    u.uStretch.value = 1 + Math.max(0, Math.min(2.4, Math.log10(Math.max(tide, 1e-8)) / 5))
+    u.uJets.value = s.showJets ? 1 : 0
+    u.uErgo.value = s.showErgo ? 1 : 0
+    u.uJohn3D.value = sim.canPilot ? 1 : 0
+    ;(u.uJohnPos.value as Vector3).set(...sim.johnPos)
     u.uHorizonMode.value = lapse ? 0 : s.horizon === 'firewall' ? 1 : s.horizon === 'fuzzball' ? 2 : 0
     const Th = 1400 / m
     ;(u.uHawking.value as Vector2).set(Th, lapse && sim.lapse < 1 ? Math.min(0.35 * Math.pow(Th / 1400, 1.35), 40) : 0)
@@ -349,13 +411,38 @@ export class LabRenderer {
       ;(u.uCamPos.value as Vector3).set(...c.pos)
       ;(u.uCamBasis.value as Matrix3).set(c.right[0], c.up[0], c.fwd[0], c.right[1], c.up[1], c.fwd[1], c.right[2], c.up[2], c.fwd[2])
       ;(u.uObs.value as Vector2).set(c.e, c.ur)
+      const spinOn = (s.lamMilli === 0 ? s.spin : 0) > 0.001
+      if (spinOn) {
+        const vel = p.pane === 'mary'
+          ? staticVelocity(c.pos, 1, s.spin)
+          : p.pane === 'john'
+            ? sim.johnVelocity()
+            : staticVelocity(c.pos, 1, s.spin)
+        const tet = p.pane === 'john' ? sim.johnTetrad(c.right, c.up, c.fwd) : buildTetrad(c.pos, vel, c.right, c.up, c.fwd, 1, s.spin)
+        ;(u.uTetT.value as Vector4).set(...tet.et)
+        ;(u.uTetR.value as Vector4).set(...tet.er)
+        ;(u.uTetU.value as Vector4).set(...tet.eu)
+        ;(u.uTetF.value as Vector4).set(...tet.ef)
+      }
+      const beta = p.pane === 'mary'
+        ? scale(norm(c.pos), Math.max(-0.95, Math.min(0.95, c.ur / Math.max(c.e, 0.2))))
+        : p.pane === 'john' && sim.canPilot
+          ? (() => {
+              const sp = localSpeed(sim.johnVelocity(), sim.johnPos, 1, s.spin)
+              const v: Vec3 = [sim.johnVelocity()[1], sim.johnVelocity()[2], sim.johnVelocity()[3]]
+              const n = Math.hypot(...v) || 1
+              return scale(v, Math.min(sp.v, 0.95) / n) 
+            })()
+          : ([0, 0, 0] as Vec3)
+      ;(u.uBeta.value as Vector3).set(...beta)
+      if (p.pane === 'john') sim.setNose(c.fwd)
       u.uTanFov.value = tanFov(c.fov, p)
       u.uRSky.value = Math.max(80, Math.hypot(...c.pos) * 1.6)
       const own = p.pane === 'mary' ? 'mary' : p.pane === 'john' ? 'john' : ''
       objs.forEach((o, i) => (u.uObjP.value as Vector4[])[i].set(o.e, o.before ? 1 : 0, o.after ? 1 : 0, o.id === own || (o.id === 'pulse' && own && o.type === (own === 'mary' ? 4 : 5)) ? 1 : 0))
       // Mary never sees her own hull; John at 3M sees his once light has gone round the hole.
       u.uSelfSkip.value = p.pane === 'mary' ? 1e9 : 2
-      u.uGain.value = p.pane === 'mary' ? maryGain(c) : 1
+      u.uGain.value = p.pane === 'mary' ? maryGain(c) : p.pane === 'john' ? this.johnGain(c) : 1
       u.uHorizonMode.value = Math.hypot(...c.pos) < sim.rh ? 0 : u.uHorizonMode.value
       this.pass(this.bh, this.hdr)
     })
@@ -435,22 +522,18 @@ export class LabRenderer {
         if (o.id === p.pane) continue
         const key = p.pane + o.id
         let d: Vec3 | null | undefined
-        const rhat = norm(c.pos)
-        if (p.pane === 'mary') {
-          const ahead = o.at(sim.T) > Math.hypot(...c.pos)
-          d = o.id === 'john' || ahead ? rhat : scale(rhat, -1)
-        } else {
-          const slot = k++
-          if (!this.dirCache.has(key) || (slot + this.robin) % 3 === 0) {
-            const vis = (T: number) => (T >= o.T0 || o.before) && (T <= o.T1 || o.after)
-            const fresh = vis(sim.T) || o.id === 'mary'
-              ? imageDirection(c.pos, sim.T, c.e, c.ur, (T) => (vis(T) || o.id === 'mary' ? scale(AXIS, Math.max(o.at(T), 0.02)) : null), sim.geo)
-              : null
-            if (fresh || !this.dirCache.get(key) || !vis(sim.T)) this.dirCache.set(key, fresh)
-          }
-          d = this.dirCache.get(key)
+        const slot = k++
+        if (!this.dirCache.has(key) || (slot + this.robin) % 3 === 0) {
+          const vis = (T: number) => (T >= o.T0 || o.before) && (T <= o.T1 || o.after)
+          const fresh = vis(sim.T) || o.id === 'mary' || o.id === 'john'
+            ? imageDirection(c.pos, sim.T, c.e, c.ur, (T) => (vis(T) || o.id === 'mary' || o.id === 'john' ? o.worldAt(T) : null), sim.geo)
+            : null
+          this.dirCache.set(key, fresh)
         }
+        d = this.dirCache.get(key)
         if (!d) continue
+        const beta = this.markerBeta(p.pane, c)
+        d = unaberrate(d, beta)
         const z = d[0] * c.fwd[0] + d[1] * c.fwd[1] + d[2] * c.fwd[2]
         if (z < 0.05) continue
         const t = tanFov(c.fov, p)

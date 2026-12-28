@@ -1,11 +1,13 @@
 import { useSyncExternalStore } from 'react'
-import type { Material } from '../physics/units.ts'
+import type { Material, Passband } from '../physics/units.ts'
+export type { Passband }
 
 export type ViewMode = 'john' | 'mary' | 'split' | 'free'
 export type Experiment = 'none' | 'clocks' | 'tether' | 'missile' | 'tidal' | 'photon' | 'lambda'
 export type Quality = 'auto' | 'high' | 'ultra'
 export type HorizonModel = 'smooth' | 'firewall' | 'fuzzball' | 'hologram'
 export type FirePoint = 'outside' | 'horizon' | 'inside'
+export type FlightMode = 'point' | 'locked'
 
 export interface Settings {
   view: ViewMode
@@ -39,6 +41,14 @@ export interface Settings {
   exposure: number
   bloom: number
   labels: boolean
+  /** Kerr spin a/M, 0 … 0.998. */
+  spin: number
+  flightMode: FlightMode
+  band: Passband
+  showErgo: boolean
+  showJets: boolean
+  /** First-person cockpit interior for John and Mary. Free orbit stays unobstructed. */
+  cockpit: boolean
 }
 
 export const defaults: Settings = {
@@ -62,10 +72,16 @@ export const defaults: Settings = {
   hawkingLapse: false,
   telescope: false,
   disk: true,
-  diskTemp: 5400,
+  diskTemp: 48000,
   exposure: 1,
   bloom: 1,
   labels: true,
+  spin: 0,
+  flightMode: 'point',
+  band: 'visible',
+  showErgo: false,
+  showJets: true,
+  cockpit: true,
 }
 
 type Listener = () => void
@@ -106,6 +122,10 @@ export interface Snapshot {
     canHover: boolean
     inside: boolean
     status: 'hovering' | 'thrusting' | 'falling' | 'inside' | 'singularity'
+    speed: number
+    omega: number
+    ergo: boolean
+    orbit: 'stable' | 'plunging' | 'escaping' | 'coasting' | 'inside'
   }
   interiorTau: number
   mary: {
@@ -136,7 +156,7 @@ export interface Snapshot {
   }
   armed: boolean
   tether: { r: number; tension: number; stress: number; topTension: number; snapped: boolean; snapR: number; fallen: boolean }
-  geo: { rh: number; rc: number; disk: boolean; rin: number; rout: number; rStatic: number }
+  geo: { rh: number; rc: number; disk: boolean; rin: number; rout: number; rStatic: number; spin: number; isco: number; ergoEq: number }
   hawking: { x: number; m: number; T: number; kg: number; left: number }
   scale: number
   fps: number

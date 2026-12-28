@@ -1,7 +1,7 @@
 import { useEffect, useState, type PointerEvent, type ReactNode } from 'react'
 import { changeScenario, lab, resetLook, setView, startExperiment } from '../lab.ts'
-import { MATERIALS, MASS_PRESETS, PAGE_TIME, fmt, fmtTime, interiorFallSeconds, metersPerM, pageCurve, secondsPerM, tidal, type Material } from '../physics/units.ts'
-import { settings, useSettings, useSnapshot, type Experiment, type FirePoint, type HorizonModel, type Quality, type Snapshot, type ViewMode } from '../sim/store.ts'
+import { MATERIALS, MASS_PRESETS, PAGE_TIME, SPIN_PRESETS, diskTempForMass, fmt, fmtTime, interiorFallSeconds, metersPerM, pageCurve, secondsPerM, tidal, type Material } from '../physics/units.ts'
+import { settings, useSettings, useSnapshot, type Experiment, type FirePoint, type HorizonModel, type Passband, type Quality, type Snapshot, type ViewMode } from '../sim/store.ts'
 import { BoundaryMap, GREEN, JOHN, LightConeMap, LineChart, MARY } from './charts.tsx'
 import { Viewport } from './Viewport.tsx'
 
@@ -52,24 +52,36 @@ export function App() {
   useEffect(() => {
     const held = new Set<string>()
     const apply = () => {
-      const pilot = lab.sim.canPilot && (settings.get().view === 'john' || settings.get().view === 'free' || settings.get().view === 'split')
+      const sNow = settings.get()
+      const pilot = lab.sim.canPilot && (sNow.view === 'john' || sNow.view === 'free' || sNow.view === 'split')
+      const locked = sNow.flightMode === 'locked'
       const out = held.has('KeyW') || held.has('ArrowUp') || held.has('Space')
       const inn = held.has('KeyS') || held.has('ArrowDown') || held.has('ShiftLeft') || held.has('ShiftRight')
       const keyCmd = !pilot ? 0 : out && !inn ? 1 : inn && !out ? -1 : 0
       lab.sim.setThrust(lab.sim.touchThrust || keyCmd)
+      lab.sim.setBrake(pilot && !locked && (held.has('KeyS') || held.has('ShiftLeft') || held.has('ShiftRight')) ? 1 : 0)
+      if (pilot && locked) {
+        lab.sim.setStrafe([
+          (held.has('KeyD') ? 1 : 0) - (held.has('KeyA') ? 1 : 0),
+          (held.has('KeyE') ? 1 : 0) - (held.has('KeyQ') ? 1 : 0),
+          0,
+        ])
+      } else lab.sim.setStrafe([0, 0, 0])
       const look = lab.renderer?.look
       if (!look) return
-      const view = settings.get().view
-      const yaw = (held.has('KeyD') ? 1 : 0) - (held.has('KeyA') ? 1 : 0)
-      if (view === 'free') look.free.az += yaw * 0.04
-      else if (view === 'john' || view === 'mary') look[view].yaw += yaw * 0.04
-      if (held.has('KeyQ')) {
-        if (view === 'free') look.free.el = Math.max(-1.5, look.free.el - 0.03)
-        else if (view === 'john' || view === 'mary') look[view].pitch = Math.max(-1.55, look[view].pitch - 0.03)
-      }
-      if (held.has('KeyE')) {
-        if (view === 'free') look.free.el = Math.min(1.5, look.free.el + 0.03)
-        else if (view === 'john' || view === 'mary') look[view].pitch = Math.min(1.55, look[view].pitch + 0.03)
+      const view = sNow.view
+      if (!locked) {
+        const yaw = (held.has('KeyD') ? 1 : 0) - (held.has('KeyA') ? 1 : 0)
+        if (view === 'free') look.free.az += yaw * 0.04
+        else if (view === 'john' || view === 'mary') look[view].yaw += yaw * 0.04
+        if (held.has('KeyQ')) {
+          if (view === 'free') look.free.el = Math.max(-1.5, look.free.el - 0.03)
+          else if (view === 'john' || view === 'mary') look[view].pitch = Math.max(-1.55, look[view].pitch - 0.03)
+        }
+        if (held.has('KeyE')) {
+          if (view === 'free') look.free.el = Math.min(1.5, look.free.el + 0.03)
+          else if (view === 'john' || view === 'mary') look[view].pitch = Math.min(1.55, look[view].pitch + 0.03)
+        }
       }
     }
     const down = (e: KeyboardEvent) => {
@@ -86,21 +98,7 @@ export function App() {
       apply()
     }
     const tick = () => {
-      const look = lab.renderer?.look
-      if (look) {
-        const view = settings.get().view
-        const yaw = (held.has('KeyD') ? 1 : 0) - (held.has('KeyA') ? 1 : 0)
-        if (view === 'free') look.free.az += yaw * 0.04
-        else if (view === 'john' || view === 'mary') look[view].yaw += yaw * 0.04
-        if (held.has('KeyQ')) {
-          if (view === 'free') look.free.el = Math.max(-1.5, look.free.el - 0.03)
-          else if (view === 'john' || view === 'mary') look[view].pitch = Math.max(-1.55, look[view].pitch - 0.03)
-        }
-        if (held.has('KeyE')) {
-          if (view === 'free') look.free.el = Math.min(1.5, look.free.el + 0.03)
-          else if (view === 'john' || view === 'mary') look[view].pitch = Math.min(1.55, look[view].pitch + 0.03)
-        }
-      }
+      apply()
       raf = requestAnimationFrame(tick)
     }
     let raf = requestAnimationFrame(tick)
@@ -114,12 +112,13 @@ export function App() {
     }
   }, [])
   return (
-    <div className={`app ${open ? 'open' : ''}`}>
+    <div className={`app ${open ? 'open' : ''} ${s.cockpit && s.view !== 'free' && !s.hawkingLapse ? 'cockpitOn' : ''}`}>
       <main>
         <Viewport />
         <header>
           <h1>Event Horizon Lab</h1>
           <MassBar />
+          <BandBar />
           <Seg<ViewMode> label="Observer" value={s.view} onChange={setView}
             options={[
               { v: 'john', label: 'John', disabled: s.hawkingLapse },
@@ -130,6 +129,7 @@ export function App() {
         </header>
         <Telemetry />
         <Transport />
+        <FlightBar />
         <ThrustPad />
       </main>
       <aside>
@@ -184,11 +184,38 @@ function MassBar() {
   return (
     <div className="massBar" role="group" aria-label="Black hole mass">
       {MASS_PRESETS.map((p) => (
-        <button key={p.massSun} aria-pressed={s.massSun === p.massSun} onClick={() => settings.set({ massSun: p.massSun })}>
+        <button key={p.massSun} aria-pressed={s.massSun === p.massSun} onClick={() => settings.set({ massSun: p.massSun, diskTemp: diskTempForMass(p.massSun) })}>
           <b>{p.label}</b>
           <span>{fmtTime(interiorFallSeconds(p.massSun))} inside</span>
         </button>
       ))}
+    </div>
+  )
+}
+
+function BandBar() {
+  const s = useSettings()
+  return (
+    <div className="bandBar" role="group" aria-label="Wavelength">
+      {([
+        ['visible', 'Eyes'],
+        ['infrared', 'IR'],
+        ['radio', 'Radio'],
+        ['xray', 'X-ray'],
+      ] as const).map(([v, label]) => (
+        <button key={v} aria-pressed={s.band === v} onClick={() => settings.set({ band: v })}>{label}</button>
+      ))}
+    </div>
+  )
+}
+
+function FlightBar() {
+  const s = useSettings()
+  if (!lab.sim.canPilot || s.hawkingLapse || s.view === 'mary') return null
+  return (
+    <div className="flightBar" role="group" aria-label="Flight mode">
+      <button aria-pressed={s.flightMode === 'point'} onClick={() => settings.set({ flightMode: 'point' })}>Point & thrust</button>
+      <button aria-pressed={s.flightMode === 'locked'} onClick={() => settings.set({ flightMode: 'locked' })}>Locked</button>
     </div>
   )
 }
@@ -204,16 +231,41 @@ function ThrustPad() {
     onPointerCancel: () => lab.sim.setTouchThrust(0),
     onPointerLeave: () => lab.sim.setTouchThrust(0),
   })
+  const holdStrafe = (x: number, y: number) => ({
+    onPointerDown: (e: PointerEvent) => { e.preventDefault(); lab.sim.setStrafe([x, y, 0]) },
+    onPointerUp: () => lab.sim.setStrafe([0, 0, 0]),
+    onPointerCancel: () => lab.sim.setStrafe([0, 0, 0]),
+    onPointerLeave: () => lab.sim.setStrafe([0, 0, 0]),
+  })
+  const locked = s.flightMode === 'locked'
   return (
-    <div className="thrustPad">
-      <button className="primary" {...hold(1)}>Out</button>
-      <button {...hold(-1)}>In</button>
-      <button aria-pressed={s.hoverAssist} onClick={() => settings.set({ hoverAssist: !s.hoverAssist })}>{s.hoverAssist ? 'Hover' : 'Coast'}</button>
+    <div className={`thrustPad ${locked ? 'locked' : ''}`}>
+      {locked ? <>
+        <button className="primary" {...hold(1)}>Out</button>
+        <button {...hold(-1)}>In</button>
+        <div className="strafeRow">
+          <button {...holdStrafe(-1, 0)}>Left</button>
+          <button {...holdStrafe(1, 0)}>Right</button>
+        </div>
+        <div className="strafeRow">
+          <button {...holdStrafe(0, 1)}>Up</button>
+          <button {...holdStrafe(0, -1)}>Down</button>
+        </div>
+      </> : <>
+        <button className="primary" {...hold(1)}>Thrust</button>
+        <button {...hold(-1)}>Brake</button>
+      </>}
+      <Seg<'hover' | 'coast'> label="Flight assist" value={s.hoverAssist ? 'hover' : 'coast'}
+        onChange={(mode) => settings.set({ hoverAssist: mode === 'hover' })}
+        options={[{ v: 'hover', label: 'Hover' }, { v: 'coast', label: 'Coast' }]} />
       <div className="thrustRead">
-        <span>Thrust {fmt(Math.abs(snap.john.thrust), 3)} / hover {isFinite(snap.john.hoverNeed) ? fmt(snap.john.hoverNeed, 3) : '∞'}</span>
-        <span>{fmt(snap.john.gForce, 3)} g · r = {snap.john.r.toFixed(2)} M</span>
+        <span>{s.hoverAssist ? 'Hover holds radius with outward thrust' : 'Coast: engines off, free fall or orbit'}</span>
+        <span>r = {snap.john.r.toFixed(2)} M · v = {fmt(snap.john.speed, 2)} c</span>
+        <span>{fmt(snap.john.gForce, 3)} g · {snap.john.orbit}</span>
+        <span>ω = {fmt(snap.john.omega, 3)} /M</span>
         {snap.john.inside && <span className="warn">Inside r₊: max thrust cannot stop the fall</span>}
-        {!snap.john.canHover && !snap.john.inside && <span className="warn">Hover needs more than max thrust</span>}
+        {snap.john.ergo && <span className="warn">Ergosphere: forced to co-rotate</span>}
+        {!snap.john.canHover && !snap.john.inside && !snap.john.ergo && <span className="warn">Hover needs more than max thrust</span>}
       </div>
     </div>
   )
@@ -247,6 +299,9 @@ function Telemetry() {
         <Row k="Radius" v={`${snap.john.r.toFixed(2)} M`} />
         <Row k="Hover thrust" v={isFinite(snap.john.hoverNeed) ? `${fmt(snap.john.hoverNeed, 3)} /M` : 'impossible'} />
         <Row k="Felt thrust" v={`${fmt(snap.john.gForce, 3)} g`} />
+        <Row k="Speed" v={`${fmt(snap.john.speed, 3)} c`} />
+        <Row k="Frame drag ω" v={`${fmt(snap.john.omega, 3)} /M`} />
+        <Row k="Orbit" v={snap.john.orbit} />
         {lab.sim.maryPresent && <>
           <Row k="Sees Mary at" v={mary.dropped && seen.r < snap.geo.rh * 1.05 ? `r₊ + ${fmt(seen.r - snap.geo.rh, 2)} M` : `${seen.r.toFixed(2)} M`} />
           <Row k="Her redshift 1+z" v={fmt(seen.onePlusZ)} />
@@ -285,8 +340,29 @@ function LabTab() {
       {s.experiment === 'tidal' && snap && <Tidal snap={snap} />}
       {snap && s.experiment === 'photon' && <Photon />}
       {snap && s.experiment === 'lambda' && <Lambda snap={snap} />}
+      <SpinPicker />
       <MassPicker />
     </>
+  )
+}
+
+function SpinPicker() {
+  const s = useSettings()
+  const snap = useSnapshot()
+  return (
+    <section className="card">
+      <h3>Black hole spin</h3>
+      <Slider label="Spin a/M" value={s.spin} min={0} max={0.998} step={0.001} show={s.spin.toFixed(3)}
+        onChange={(spin) => changeScenario({ spin, lamMilli: 0 })} />
+      <Seg label="Spin presets" value={s.spin} onChange={(spin) => changeScenario({ spin, lamMilli: 0 })}
+        options={SPIN_PRESETS.map((p) => ({ v: p.spin, label: p.label }))} />
+      {snap && <>
+        <Row k="Horizon r₊" v={`${fmt(snap.geo.rh, 4)} M`} />
+        <Row k="Ergosphere, equator" v={`${fmt(snap.geo.ergoEq, 3)} M`} />
+        <Row k="Prograde ISCO" v={`${fmt(snap.geo.isco, 3)} M`} />
+      </>}
+      <p className="note">Spin and Λ are separate modes. Raising spin turns Λ off so the Kerr horizon stays exact. Inside the ergosphere a ship cannot hover; it is dragged around with the hole.</p>
+    </section>
   )
 }
 
@@ -295,7 +371,7 @@ function MassPicker() {
   return (
     <section className="card">
       <h3>Black hole mass</h3>
-      <Seg label="Mass" value={s.massSun} onChange={(massSun) => (s.experiment === 'tether' ? changeScenario({ massSun }) : settings.set({ massSun }))}
+      <Seg label="Mass" value={s.massSun} onChange={(massSun) => (s.experiment === 'tether' ? changeScenario({ massSun, diskTemp: diskTempForMass(massSun) }) : settings.set({ massSun, diskTemp: diskTempForMass(massSun) }))}
         options={MASS_PRESETS.map((p) => ({ v: p.massSun, label: p.label }))} />
       <Row k="1 M of distance" v={`${fmt(metersPerM(s.massSun) / 1000)} km`} />
       <Row k="1 M of time" v={fmtTime(secondsPerM(s.massSun))} />
@@ -611,6 +687,12 @@ function DisplayTab() {
         <Slider label="Exposure" value={s.exposure} min={0.2} max={4} step={0.05} show={s.exposure.toFixed(2)} onChange={(exposure) => settings.set({ exposure })} />
         <Slider label="Bloom" value={s.bloom} min={0} max={3} step={0.1} show={s.bloom.toFixed(1)} onChange={(bloom) => settings.set({ bloom })} />
         <Toggle label="Name labels" on={s.labels} onChange={(labels) => settings.set({ labels })} />
+        <Toggle label="Ergosphere shell" on={s.showErgo} onChange={(showErgo) => settings.set({ showErgo })} />
+        <Toggle label="Polar jets" on={s.showJets} onChange={(showJets) => settings.set({ showJets })} />
+        <Toggle label="Cockpit interior" on={s.cockpit} onChange={(cockpit) => settings.set({ cockpit })} />
+        <h4>Wavelength</h4>
+        <Seg<Passband> label="Telescope" value={s.band} onChange={(band) => settings.set({ band })}
+          options={[{ v: 'visible', label: 'Visible' }, { v: 'infrared', label: 'Infrared' }, { v: 'radio', label: 'Radio' }, { v: 'xray', label: 'X-ray' }]} />
         <p className="note">Mary’s camera adapts its exposure as light is shifted. Drag to look or orbit. Pinch or scroll to zoom. Ships and pulses are drawn far larger than life so you can find them.</p>
       </section>
     </>

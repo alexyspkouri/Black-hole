@@ -11,6 +11,8 @@
 export interface Geometry {
   M: number
   lam: number
+  /** Kerr spin a/M. Zero keeps the Schwarzschild-(A)dS path. */
+  a?: number
 }
 
 export const fOf = (r: number, g: Geometry) => 1 - (2 * g.M) / r - (g.lam * r * r) / 3
@@ -31,8 +33,9 @@ function bisect(fn: (x: number) => number, a: number, b: number) {
   return 0.5 * (a + b)
 }
 
-/** Black hole horizon: the smallest positive root of f. */
+/** Black hole horizon: the smallest positive root of f, or the Kerr outer horizon. */
 export function horizonRadius(g: Geometry): number {
+  if ((g.a ?? 0) > 1e-6 && Math.abs(g.lam) < 1e-12) return g.M + Math.sqrt(Math.max(g.M * g.M - g.a! * g.a!, 0))
   return bisect((r) => fOf(r, g), 1e-4 * g.M, 3 * g.M)
 }
 
@@ -50,6 +53,14 @@ export const staticRadius = (g: Geometry) => (g.lam > 0 ? Math.cbrt((3 * g.M) / 
  * must increase outward. For Λ M² > 4/5625 no stable orbit exists at all.
  */
 export function stableDiskBand(g: Geometry, rOut: number): { rin: number; rout: number } | null {
+  const spin = g.a ?? 0
+  if (spin > 1e-6 && Math.abs(g.lam) < 1e-12) {
+    const chi = Math.max(-0.999, Math.min(0.999, spin / g.M))
+    const z1 = 1 + Math.cbrt(1 - chi * chi) * (Math.cbrt(1 + chi) + Math.cbrt(1 - chi))
+    const z2 = Math.sqrt(3 * chi * chi + z1 * z1)
+    const rin = g.M * (3 + z2 - Math.sqrt(Math.max((3 - z1) * (3 + z1 + 2 * z2), 0)))
+    return { rin: Math.max(rin, horizonRadius(g) * 1.02), rout: rOut }
+  }
   const L2 = (r: number) => (r * r * (g.M / r - (g.lam * r * r) / 3)) / (1 - (3 * g.M) / r)
   let rin = 0
   let rout = 0
@@ -295,6 +306,24 @@ export function traceStep(x: Vec3, p: Vec3, L2: number, M: number, ds: number): 
     [0, 1, 2].map((i) => x[i] + (ds / 6) * (p[i] + 2 * p2[i] + 2 * p3[i] + p4[i])) as Vec3,
     [0, 1, 2].map((i) => p[i] + (ds / 6) * (k1[i] + 2 * k2[i] + 2 * k3[i] + k4[i])) as Vec3,
   ]
+}
+
+/**
+ * Inverse of the shader's relativistic aberration. `dir` is the physical
+ * arrival direction; the result is the screen look direction that shows it.
+ */
+export function unaberrate(dir: Vec3, beta: Vec3): Vec3 {
+  const b2 = Math.min(dot(beta, beta), 0.96)
+  if (b2 < 1e-8) return dir
+  const b = Math.sqrt(b2)
+  const bh = scale(beta, 1 / (len(beta) || 1))
+  const dPar = dot(dir, bh)
+  const dPerp = add(dir, bh, -dPar)
+  // Forward map: v = n_perp + γ (n_par + b) bh, then normalize.
+  // Invert the parallel boost, then restore a unit look direction.
+  const nPar = (dPar - b) / Math.max(1 - b * dPar, 1e-4)
+  const nPerpScale = Math.sqrt(Math.max(1 - nPar * nPar, 0)) / Math.max(len(dPerp), 1e-6)
+  return norm(add(scale(dPerp, nPerpScale), bh, nPar))
 }
 
 /** dT/ds along a backward-traced photon (negative: we look into the past). */

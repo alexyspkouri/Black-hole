@@ -12,6 +12,35 @@ export const secondsPerM = (mSun: number) => (G * mSun * MSUN) / C ** 3
 /** Horizon-to-singularity proper time for a radial fall with e = 1: 4M/3. */
 export const interiorFallSeconds = (mSun: number) => (4 / 3) * secondsPerM(mSun)
 
+/** Peak disk temperature scales as M^{-1/4}. Anchored near 1.2×10^7 K at 10 M☉. */
+export function diskTempForMass(mSun: number) {
+  return Math.min(2e7, Math.max(700, 1.2e7 * Math.pow(10 / Math.max(mSun, 1), 0.25)))
+}
+
+export type Passband = 'visible' | 'infrared' | 'radio' | 'xray'
+
+/** Observed blackbody peak after gravitational + Doppler shift g = ν_obs/ν_emit. */
+export function observedTemperature(tEmit: number, g: number) {
+  return tEmit * g
+}
+
+/**
+ * Relative passband response after redshift. Visible cuts off as the Planck peak
+ * leaves the optical; infrared and radio keep the redshifted source glowing.
+ */
+export function passbandResponse(tObs: number, band: Passband) {
+  if (band === 'visible') return tObs < 700 ? Math.max(0, (tObs - 350) / 350) : 1
+  if (band === 'infrared') return tObs < 80 ? tObs / 80 : 1
+  if (band === 'radio') return 1
+  return tObs > 2e5 ? 1 : Math.max(0, (tObs - 2e4) / 1.8e5)
+}
+
+export const SPIN_PRESETS = [
+  { spin: 0, label: '0', detail: 'Schwarzschild' },
+  { spin: 0.7, label: '0.7', detail: 'Fast' },
+  { spin: 0.998, label: '0.998', detail: 'Gargantua' },
+] as const
+
 export const MASS_PRESETS = [
   { massSun: 10, label: '10 M☉', detail: 'Stellar' },
   { massSun: 1e4, label: '10⁴ M☉', detail: 'Intermediate' },
