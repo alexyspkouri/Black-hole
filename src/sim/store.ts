@@ -52,10 +52,10 @@ export interface Settings {
 }
 
 export const defaults: Settings = {
-  view: 'free',
+  view: 'john',
   experiment: 'none',
   quality: 'auto',
-  massSun: 4e6,
+  massSun: 4.3e6,
   lamMilli: 0,
   paused: false,
   rate: 8,

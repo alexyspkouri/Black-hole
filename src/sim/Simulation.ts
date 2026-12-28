@@ -7,7 +7,8 @@ import {
   spinAxisAngle, staticVelocity, stepShip3, type Ship3,
 } from '../physics/kerr.ts'
 import { hoverAccel, hoverState, INTERIOR_TAU, MAX_THRUST, type FlightState } from '../physics/thrust.ts'
-import { MATERIALS, G_EARTH, accelPerM, evaporationTime, hawkingTemperature, massForTemperature, secondsPerM, tetherTension } from '../physics/units.ts'
+import { MATERIALS, G_EARTH, accelPerM, evaporationTime, hawkingTemperature, massForTemperature, metersPerM, secondsPerM, shipHalfGeom, tetherTension, SHIP_MESH_RANGE_M } from '../physics/units.ts'
+import { applyRates, orthonormal, rightOf, sasDirection, slewToward, type Attitude, type SasMode } from './attitude.ts'
 import { settings, type Settings, type Snapshot } from './store.ts'
 
 const DEG = Math.PI / 180
@@ -62,6 +63,14 @@ export class Simulation {
   ship: Ship3 = hoverShip(johnCameraPos(14, false), 0, 0, 1, 0)
   johnPos: Vec3 = johnCameraPos(14, false)
   nose: Vec3 = [0, 0, 1]
+  attitude: Attitude = orthonormal([0, 0, 1], [0, 1, 0])
+  maryPos: Vec3 = johnCameraPos(10, false)
+  formation = false
+  private lastJohn: Vec3 = johnCameraPos(14, false)
+  sas: SasMode = 'free'
+  mainBurn = 0
+  rcsTrans: Vec3 = [0, 0, 0]
+  rcsRot = { pitch: 0, yaw: 0, roll: 0 }
   johnThrust = 0
   johnJet = 0
   jetDir: Vec3 = [1, 0, 0]
@@ -112,7 +121,16 @@ export class Simulation {
     this.john = hoverState(this.rJ, 0, 0, this.geo)
     this.johnPos = johnCameraPos(this.rJ, s.experiment === 'photon')
     this.ship = hoverShip(this.johnPos, 0, 0, 1, spin)
-    this.nose = norm(scale(this.johnPos, -1))
+    this.attitude = orthonormal(norm(cross([0, 1, 0], this.johnPos)), [0, 1, 0])
+    this.nose = this.attitude.forward
+    this.sas = 'free'
+    this.mainBurn = 0
+    this.rcsTrans = [0, 0, 0]
+    this.rcsRot = { pitch: 0, yaw: 0, roll: 0 }
+    this.formation = false
+    this.lastJohn = this.johnPos
+    if (s.experiment === 'none') this.placeFormation()
+    else this.maryPos = scale(AXIS, this.r0)
     this.johnThrust = hoverAccel(this.rJ, this.geo)
     this.johnJet = 0
     this.jetDir = [1, 0, 0]
@@ -167,6 +185,59 @@ export class Simulation {
     this.nose = norm(n)
   }
 
+  setMainBurn(v: number) {
+    this.mainBurn = Math.max(0, Math.min(1, v))
+  }
+
+  setRcsTrans(v: Vec3) {
+    this.rcsTrans = v
+  }
+
+  setRcsRot(pitch: number, yaw: number, roll: number) {
+    this.rcsRot = { pitch, yaw, roll }
+  }
+
+  setSas(mode: SasMode) {
+    this.sas = mode
+  }
+
+  placeFormation() {
+    const side = rightOf(this.attitude)
+    const ahead = 220 / metersPerM(settings.get().massSun)
+    const gap = 36 / metersPerM(settings.get().massSun)
+    const lift = 28 / metersPerM(settings.get().massSun)
+    this.maryPos = add(add(add(this.johnPos, this.attitude.forward, Math.max(ahead, 1e-8)), side, -Math.max(gap, 1e-9)), this.attitude.up, Math.max(lift, 1e-9))
+    this.r0 = len(this.maryPos)
+    this.formation = true
+    this.lastJohn = this.johnPos
+  }
+
+  targetReadout() {
+    const rel = add(this.maryWorld(), this.johnPos, -1)
+    const range = Math.max(len(rel), 1e-12)
+    const vj: Vec3 = this.canPilot ? [this.ship.u[1], this.ship.u[2], this.ship.u[3]] : [0, 0, 0]
+    const vm: Vec3 = this.formation && !this.path ? vj : [0, 0, 0]
+    const closing = -dot(rel, add(vm, vj, -1)) / range
+    const meters = range * metersPerM(settings.get().massSun)
+    const rs = 2 * metersPerM(settings.get().massSun)
+    const maryRate = Math.sqrt(Math.max(fOf(Math.max(len(this.maryWorld()), 0.05), this.geo), 1e-6))
+    const johnRate = this.canPilot ? 1 / Math.max(this.ship.u[0], 0.2) : Math.sqrt(Math.max(fOf(this.rJ, this.geo), 1e-6))
+    return { meters, rs, closing, clock: maryRate / Math.max(johnRate, 1e-4) }
+  }
+
+  maryWorld(T = this.T): Vec3 {
+    if (this.path) return scale(AXIS, Math.max(this.maryR(T), 0.02))
+    return this.maryPos
+  }
+
+  shipMeshRange() {
+    return SHIP_MESH_RANGE_M / metersPerM(settings.get().massSun)
+  }
+
+  shipHalf() {
+    return shipHalfGeom(settings.get().massSun)
+  }
+
   get flying3d() {
     return this.canPilot
   }
@@ -174,6 +245,7 @@ export class Simulation {
   dropMary() {
     const s = settings.get()
     if (this.path || !this.maryPresent) return
+    this.formation = false
     this.epoch++
     const e = Math.sqrt(fOf(this.r0, this.geo))
     const surface = s.horizon === 'firewall' || s.horizon === 'fuzzball'
@@ -333,10 +405,12 @@ export class Simulation {
     const targetT = this.T
     let guard = 0
     while (this.ship.t < targetT - 1e-9 && ksRadius(this.ship.pos, spin) > 0.04 && guard++ < 4000) {
+      this.stepAttitude(dtauSafe(this.ship, targetT))
       const accel = this.commandedAccel(s)
       const mag = len(accel)
       this.johnThrust = mag
-      this.jetDir = mag > 1e-5 ? scale(accel, -1 / mag) : this.jetDir
+      this.jetDir = mag > 1e-5 ? scale(accel, -1 / mag) : scale(this.attitude.forward, -1)
+      this.nose = this.attitude.forward
       this.johnJet = mag > 1e-4 ? Math.min(1, mag / MAX_THRUST) : 0
       if (this.thrustCmd !== 0 || this.brakeCmd > 0 || len(this.strafe) > 0) this.johnJet = Math.max(this.johnJet, 0.55)
       const remainT = targetT - this.ship.t
@@ -348,6 +422,11 @@ export class Simulation {
     }
     if (this.ship.t < targetT) this.ship = { ...this.ship, t: targetT }
     this.johnPos = this.ship.pos
+    if (this.formation && !this.path) {
+      this.maryPos = add(this.maryPos, add(this.johnPos, this.lastJohn, -1))
+      this.r0 = len(this.maryPos)
+    }
+    this.lastJohn = this.johnPos
     this.rJ = Math.max(ksRadius(this.ship.pos, spin), 0.04)
     this.john = {
       r: this.rJ,
@@ -359,25 +438,29 @@ export class Simulation {
     this.recordJohn()
   }
 
+  private stepAttitude(dtau: number) {
+    const vel: Vec3 = [this.ship.u[1], this.ship.u[2], this.ship.u[3]]
+    const toMary = add(this.maryWorld(), this.ship.pos, -1)
+    const want = sasDirection(this.sas, this.ship.pos, vel, len(toMary) > 1e-8 ? toMary : null)
+    if (want) this.attitude = slewToward(this.attitude, want, 0.9 * Math.max(dtau, 0.01))
+    const { pitch, yaw, roll } = this.rcsRot
+    if (pitch || yaw || roll) this.attitude = applyRates(this.attitude, pitch * 0.8 * dtau, yaw * 0.8 * dtau, roll * 0.8 * dtau)
+    this.nose = this.attitude.forward
+  }
+
   private commandedAccel(s: Settings): Vec3 {
+    const right = rightOf(this.attitude)
+    const body = add(add(scale(right, this.rcsTrans[0]), this.attitude.up, this.rcsTrans[1]), this.attitude.forward, this.rcsTrans[2])
+    let accel: Vec3 = [0, 0, 0]
+    const main = Math.max(this.mainBurn, this.thrustCmd > 0 ? 1 : 0)
+    if (main > 0) accel = add(accel, this.attitude.forward, MAX_THRUST * main)
+    if (len(body) > 1e-4) accel = add(accel, norm(body), MAX_THRUST * 0.22)
+    if (this.thrustCmd < 0 || this.brakeCmd > 0) accel = add(accel, this.attitude.forward, -MAX_THRUST * 0.22)
+    if (len(accel) > 1e-5) return accel
     const spin = this.geo.a ?? 0
     const pos = this.ship.pos
     const rhat = norm(pos)
     const theta = spinAxisAngle(pos)
-    const phiHat = norm(cross([0, 1, 0], rhat))
-    const upHat = norm(cross(rhat, phiHat))
-    let dir: Vec3 = [0, 0, 0]
-    if (s.flightMode === 'point') {
-      if (this.thrustCmd > 0) dir = this.nose
-      else if (this.thrustCmd < 0 || this.brakeCmd > 0) dir = scale(this.nose, -1)
-    } else {
-      dir = add(add(scale(rhat, this.thrustCmd), phiHat, this.strafe[0]), upHat, this.strafe[1])
-      if (this.brakeCmd > 0) {
-        const v: Vec3 = [this.ship.u[1], this.ship.u[2], this.ship.u[3]]
-        if (len(v) > 1e-4) dir = add(dir, norm(v), -1)
-      }
-    }
-    if (len(dir) > 1e-5) return scale(norm(dir), MAX_THRUST)
     const r = ksRadius(pos, spin)
     const ergo = inErgosphere(pos, 1, spin)
     const need = hoverAccel(Math.max(r, this.rh * 1.01), this.geo)
@@ -498,7 +581,7 @@ export class Simulation {
       out.push({
         type: 0, id: 'mary', radius: 0.5, before: true, key: `m${ep}`,
         T0: p ? this.Tdrop : 0, T1: p ? p.T[p.T.length - 1] : 1, e: p ? p.e : -99, after: !p, at: (T) => this.maryR(T),
-        worldAt: (T) => scale(AXIS, Math.max(this.maryR(T), 0.02)),
+        worldAt: (T) => this.maryWorld(T),
       })
     }
     const m = this.missile
@@ -682,6 +765,10 @@ export class Simulation {
       inside, status, speed, omega, ergo, orbit,
     }
   }
+}
+
+function dtauSafe(ship: { t: number }, targetT: number) {
+  return Math.min(0.04, Math.max(0.01, targetT - ship.t))
 }
 
 function lookupArr(xs: number[], ys: number[], x: number) {

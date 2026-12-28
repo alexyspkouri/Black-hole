@@ -63,6 +63,9 @@ uniform float uJohn3D;        // John flying in 3D
 uniform vec3 uJohnPos;
 uniform vec3 uBeta;           // observer local velocity for SR aberration
 uniform vec4 uTetT, uTetR, uTetU, uTetF;
+uniform float uTrueScale, uShipHalf, uDrawJohn, uDrawMary, uMainBurn;
+uniform vec3 uRcs;
+uniform vec3 uJohnRel, uMaryRel, uJohnFwd, uJohnUp, uMaryFwd, uMaryUp;
 
 vec3 hash3(uvec3 v) {
   v = v * 1664525u + 1013904223u;
@@ -291,6 +294,39 @@ float capsule(vec3 q, float a, float b, float r) {
 }
 float torus(vec3 q, float R, float r) { return length(vec2(length(q.yz) - R, q.x)) - r; }
 // Local frame: x = radial (outward), unit bounding sphere.
+float starshipSdf(vec3 q) {
+  // Local frame: +z nose, units of half-length. ~50 m craft.
+  float body = length(vec2(q.x, q.y)) - 0.16;
+  body = max(body, abs(q.z) - 0.72);
+  float nose = length(vec2(length(q.xy) - 0.02, q.z - 0.72)) - 0.16;
+  nose = max(nose, 0.72 - q.z);
+  float skirt = max(length(q.xy) - 0.20, abs(q.z + 0.78) - 0.10);
+  float flapF = max(abs(q.y) - 0.03, max(abs(q.x) - 0.34, abs(q.z - 0.42) - 0.10));
+  float flapA = max(abs(q.y) - 0.035, max(abs(q.x) - 0.40, abs(q.z + 0.48) - 0.12));
+  return min(min(body, nose), min(skirt, min(flapF, flapA)));
+}
+vec3 starshipShade(vec3 q, vec3 rd, float accentSel) {
+  vec2 e = vec2(0.012, -0.012);
+  vec3 n = normalize(e.xyy * starshipSdf(q + e.xyy) + e.yyx * starshipSdf(q + e.yyx)
+                   + e.yxy * starshipSdf(q + e.yxy) + e.xxx * starshipSdf(q + e.xxx));
+  float key = max(dot(n, normalize(vec3(0.35, 0.55, 0.4))), 0.0);
+  vec3 hull = vec3(0.90, 0.91, 0.93);
+  vec3 accent = accentSel > 0.5 ? vec3(0.25, 0.55, 1.0) : vec3(1.0, 0.32, 0.22);
+  vec3 c = hull * (0.18 + 0.82 * key) + hull * pow(1.0 - abs(dot(n, rd)), 3.0) * 0.35;
+  float stripe = smoothstep(0.035, 0.0, abs(q.y - 0.12)) * step(abs(q.z), 0.62);
+  c = mix(c, accent, stripe * 0.85);
+  float win = step(0.55, q.z) * step(q.z, 0.78) * step(abs(q.x), 0.08) * step(0.10, q.y);
+  c += vec3(0.35, 0.55, 0.8) * win * 0.8;
+  c += accent * 2.4 * smoothstep(0.02, 0.0, abs(length(q.xy) - 0.15)) * smoothstep(-0.55, -0.7, -q.z);
+  return c;
+}
+vec3 shipLocal(vec3 rel, vec3 fwd, vec3 up) {
+  vec3 f = normalize(fwd);
+  vec3 r = normalize(cross(f, up));
+  vec3 u = cross(r, f);
+  return vec3(dot(rel, r), dot(rel, u), dot(rel, f));
+}
+
 float shipSdf(vec3 q, int type) {
   if (type == 0 && uStretch > 1.01) {
     q.x /= uStretch;
@@ -589,6 +625,7 @@ void main() {
         if (uObjP[j].w > 0.5 && path < uSelfSkip) continue;
         if (!rowVisible(j, 0.5 * (T + T1))) continue;
         int type = int(uObjT[j].z);
+        if (uTrueScale > 0.5 && type <= 1) continue;
         float R = uObjT[j].w;
         // Position at the retarded time of each end of the segment
         vec3 jpos0 = (type == 1 && uJohn3D > 0.5) ? uJohnPos : uAxis * rowR(j, T);
@@ -723,6 +760,40 @@ void main() {
     vec3 tint = bandShade(6000.0, hitG, 1.0) / max(bandShade(6000.0, 1.0, 1.0), vec3(0.04));
     float g2 = hitG * hitG;
     col += tr * c * tint * min(g2 * g2, 40.0) * 1.3;
+  }
+  if (uTrueScale > 0.5) {
+    vec3 rd = n;
+    for (int s = 0; s < 2; s++) {
+      float draw = s == 0 ? uDrawJohn : uDrawMary;
+      if (draw < 0.5) continue;
+      vec3 rel = s == 0 ? uJohnRel : uMaryRel;
+      vec3 fwd = s == 0 ? uJohnFwd : uMaryFwd;
+      vec3 upv = s == 0 ? uJohnUp : uMaryUp;
+      float tHit = -1.0;
+      float t = 0.0;
+      for (int k = 0; k < 48; k++) {
+        vec3 pnt = rd * t;
+        vec3 q = shipLocal(pnt - rel, fwd, upv) / max(uShipHalf, 1e-12);
+        float d = starshipSdf(q) * uShipHalf;
+        if (d < uShipHalf * 0.02) { tHit = t; break; }
+        t += max(d, uShipHalf * 0.04);
+        if (t > length(rel) + 8.0 * uShipHalf) break;
+      }
+      if (tHit > 0.0) {
+        vec3 q = shipLocal(rd * tHit - rel, fwd, upv) / max(uShipHalf, 1e-12);
+        vec3 c = starshipShade(q, shipLocal(rd, fwd, upv), s == 0 ? 1.0 : 0.0);
+        if (s == 0 && uMainBurn > 0.02 && q.z < -0.62) c += vec3(1.0, 0.55, 0.22) * (1.4 * uMainBurn);
+        col = c * 1.4;
+        tr = 0.0;
+      } else if (s == 0 && (uMainBurn > 0.02 || length(uRcs) > 0.02)) {
+        float along = dot(rel, rd);
+        if (along > 0.0) {
+          vec3 miss = rel - rd * along;
+          float plume = exp(-dot(miss, miss) / max(uShipHalf * uShipHalf * 0.08, 1e-20));
+          col += vec3(1.0, 0.62, 0.28) * plume * (0.8 * uMainBurn + 0.45 * length(uRcs));
+        }
+      }
+    }
   }
   outColor = vec4(min(max(col * uGain, vec3(0)), vec3(400.0)), 1.0);
 }
