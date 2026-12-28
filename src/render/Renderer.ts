@@ -40,6 +40,7 @@ export interface Marker {
   color: string
   x: number
   y: number
+  bracket?: boolean
 }
 
 /** User-controlled look state, mutated by the gesture handler. */
@@ -137,6 +138,11 @@ export class LabRenderer {
       uJohn3D: { value: 0 }, uJohnPos: { value: new Vector3() }, uBeta: { value: new Vector3() },
       uTetT: { value: new Vector4(1, 0, 0, 0) }, uTetR: { value: new Vector4(0, 1, 0, 0) },
       uTetU: { value: new Vector4(0, 0, 1, 0) }, uTetF: { value: new Vector4(0, 0, 0, 1) },
+      uTrueScale: { value: 1 }, uShipHalf: { value: 1e-6 }, uDrawJohn: { value: 0 }, uDrawMary: { value: 0 }, uMainBurn: { value: 0 },
+      uRcs: { value: new Vector3() },
+      uJohnRel: { value: new Vector3() }, uMaryRel: { value: new Vector3() },
+      uJohnFwd: { value: new Vector3(0, 0, 1) }, uJohnUp: { value: new Vector3(0, 1, 0) },
+      uMaryFwd: { value: new Vector3(0, 0, 1) }, uMaryUp: { value: new Vector3(0, 1, 0) },
     })
     this.down = mat(downFrag, { tSrc: { value: null }, uTexel: { value: new Vector2() }, uFirst: { value: 0 } })
     this.up = mat(upFrag, { tSrc: { value: null }, uTexel: { value: new Vector2() }, uGain: { value: 1 } })
@@ -213,15 +219,16 @@ export class LabRenderer {
       e = sim.canPilot ? Math.max(sim.john.e, 0.2) : Math.sqrt(Math.max(fOf(sim.rJ, g), 1e-6))
       ur = sim.canPilot ? sim.john.ur : 0
     } else {
-      const r = Math.max(sim.maryR(sim.T), 0.03)
-      pos = scale(AXIS, r)
+      pos = sim.maryWorld()
       ;({ e, ur } = sim.maryU(sim.T))
     }
-    const f0 = norm(scale(pos, -1))
-    const r0 = norm(cross(f0, [0, 1, 0]))
+    const flying = pane === 'john' && sim.canPilot
+    const f0 = flying ? sim.attitude.forward : norm(scale(pos, -1))
+    const r0 = flying ? norm(cross(f0, sim.attitude.up)) : norm(cross(f0, [0, 1, 0]))
+    const up0 = flying ? norm(cross(r0, f0)) : cross(r0, f0)
     const l = look[pane]
     const shake = this.cockpitShake(pane)
-    const b = rotate(f0, r0, cross(r0, f0), l.yaw + shake.yaw, l.pitch + shake.pitch)
+    const b = rotate(f0, r0, up0, l.yaw + shake.yaw, l.pitch + shake.pitch)
     return { pos, ...b, e, ur, fov: l.fov }
   }
 
@@ -435,7 +442,22 @@ export class LabRenderer {
             })()
           : ([0, 0, 0] as Vec3)
       ;(u.uBeta.value as Vector3).set(...beta)
-      if (p.pane === 'john') sim.setNose(c.fwd)
+      const mary = sim.maryWorld()
+      const johnRel: Vec3 = [sim.johnPos[0] - c.pos[0], sim.johnPos[1] - c.pos[1], sim.johnPos[2] - c.pos[2]]
+      const maryRel: Vec3 = [mary[0] - c.pos[0], mary[1] - c.pos[1], mary[2] - c.pos[2]]
+      const range = sim.shipMeshRange()
+      u.uShipHalf.value = sim.shipHalf()
+      u.uTrueScale.value = s.hawkingLapse ? 0 : 1
+      u.uDrawJohn.value = p.pane !== 'john' && Math.hypot(...johnRel) < range ? 1 : 0
+      u.uDrawMary.value = p.pane !== 'mary' && sim.maryPresent && Math.hypot(...maryRel) < range ? 1 : 0
+      u.uMainBurn.value = sim.mainBurn
+      ;(u.uRcs.value as Vector3).set(...sim.rcsTrans)
+      ;(u.uJohnRel.value as Vector3).set(...johnRel)
+      ;(u.uMaryRel.value as Vector3).set(...maryRel)
+      ;(u.uJohnFwd.value as Vector3).set(...sim.attitude.forward)
+      ;(u.uJohnUp.value as Vector3).set(...sim.attitude.up)
+      ;(u.uMaryFwd.value as Vector3).set(...sim.attitude.forward)
+      ;(u.uMaryUp.value as Vector3).set(...sim.attitude.up)
       u.uTanFov.value = tanFov(c.fov, p)
       u.uRSky.value = Math.max(80, Math.hypot(...c.pos) * 1.6)
       const own = p.pane === 'mary' ? 'mary' : p.pane === 'john' ? 'john' : ''
@@ -542,7 +564,16 @@ export class LabRenderer {
         const x = p.x + p.w / 2 + (px * p.h) / 2
         const y = p.y + p.h / 2 - (py * p.h) / 2
         if (x < p.x + 8 || x > p.x + p.w - 8 || y < p.y + 8 || y > p.y + p.h - 8) continue
-        out.push({ pane: p.pane, id: key, x, y, ...LABELS[o.id as keyof typeof LABELS] })
+        const base = LABELS[o.id as keyof typeof LABELS]
+        const craft = o.id === 'john' || o.id === 'mary'
+        let label = base.label
+        if (craft && (p.pane === 'john' || p.pane === 'mary' || p.pane === 'free')) {
+          const read = sim.targetReadout()
+          const range = read.meters < 1000 ? `${read.meters.toFixed(0)} m` : read.meters < 1e7 ? `${(read.meters / 1000).toFixed(2)} km` : `${(read.meters / read.rs).toFixed(3)} r_s`
+          if ((p.pane === 'john' && o.id === 'mary') || (p.pane === 'mary' && o.id === 'john') || p.pane === 'free')
+            label = `${base.label} · ${range}`
+        }
+        out.push({ pane: p.pane, id: key, x, y, label, color: base.color, bracket: craft })
       }
     }
     return out

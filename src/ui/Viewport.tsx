@@ -3,6 +3,7 @@ import { applyUrl, lab } from '../lab.ts'
 import { LabRenderer, type Pane } from '../render/Renderer.ts'
 import { settings, snapshot, useSettings, useSnapshot } from '../sim/store.ts'
 import { CockpitLayer } from './Cockpit.tsx'
+import { NavHud } from './NavHud.tsx'
 
 const clamp = (x: number, a: number, b: number) => Math.max(a, Math.min(b, x))
 
@@ -60,6 +61,7 @@ export function Viewport() {
           pool[i] = d
         }
         d.style.display = ''
+        d.className = m.bracket ? 'marker bracket' : 'marker'
         d.style.transform = `translate(${m.x.toFixed(1)}px, ${m.y.toFixed(1)}px)`
         ;(d.firstChild as HTMLElement).style.borderColor = m.color
         if (d.lastChild!.textContent !== m.label) d.lastChild!.textContent = m.label
@@ -158,6 +160,7 @@ export function Viewport() {
       <canvas ref={canvas} aria-label="Ray-traced view of the black hole" />
       <div className="markers" ref={labels} />
       {ready && <CockpitLayer />}
+      {ready && <NavHud />}
       {ready && <PaneOverlays />}
       {!ready && !error && <div className="fatal loading">Preparing the ray tracer. The first visit can take several seconds.</div>}
       {error && <div className="fatal">{error}</div>}

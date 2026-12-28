@@ -8,7 +8,7 @@ import { hoverAccel, hoverState, MAX_THRUST, stepFlight } from '../src/physics/t
 import {
   ergosphereRadius, frameDragOmega, hoverShip, kerrConstants, kerrHorizon, kerrIsco, ksRadius, stepShip3,
 } from '../src/physics/kerr.ts'
-import { diskTempForMass, observedTemperature, passbandResponse } from '../src/physics/units.ts'
+import { diskTempForMass, metersPerM, observedTemperature, passbandResponse, shipHalfGeom } from '../src/physics/units.ts'
 
 let failed = 0
 function check(name: string, got: number, want: number, tol: number) {
@@ -221,6 +221,8 @@ check('observed temperature scales with g', observedTemperature(6000, 0.25), 150
 assert('infrared still sees a redshifted 6000 K hull', passbandResponse(observedTemperature(6000, 0.08), 'infrared') > 0.9)
 assert('visible eyes lose a deeply redshifted hull', passbandResponse(observedTemperature(6000, 0.08), 'visible') < 0.4)
 assert('radio passband stays open', passbandResponse(20, 'radio') === 1)
+check('Sgr A* 50 m ship is far below one M', shipHalfGeom(4.3e6) * metersPerM(4.3e6), 25, 1e-9)
+assert('Sgr A* ship is sub-kilometre in geometric units', shipHalfGeom(4.3e6) < 1e-7)
 
 console.log(failed ? `\n${failed} check(s) FAILED` : '\nAll physics checks passed')
 process.exit(failed ? 1 : 0)

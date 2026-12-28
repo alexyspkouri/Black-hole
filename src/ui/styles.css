@@ -88,7 +88,15 @@ main { position: relative; flex: 1; min-width: 0; }
 .annunc.warn { color: #fab219; border-color: #fab219; box-shadow: 0 0 10px rgba(250, 178, 25, 0.35); }
 .annunc.hot { color: #ff8d8d; border-color: #e5484d; box-shadow: 0 0 12px rgba(229, 72, 77, 0.45); }
 .cockpit.john { filter: drop-shadow(calc(var(--ex, 0) * var(--burn, 0) * 8px) calc(var(--ey, 0) * var(--burn, 0) * -8px) calc(var(--burn, 0) * 14px) rgba(255, 170, 90, 0.42)); }
-.app.cockpitOn .telemetry { bottom: 118px; }
+.navHud { position: absolute; left: 12px; bottom: 78px; z-index: 3; display: flex; flex-direction: column; gap: 6px; pointer-events: auto; }
+.navball { width: 132px; height: 132px; border-radius: 50%; background: #0b1220; }
+.sasRow { display: flex; flex-wrap: wrap; gap: 4px; max-width: 168px; }
+.sasRow button { padding: 4px 6px; font-size: 11px; }
+.sasRow button[aria-pressed='true'] { background: #262d3b; border-color: var(--accent); }
+.targetRead { background: rgba(11, 13, 18, 0.82); border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; font-size: 11.5px; color: var(--muted); display: flex; flex-direction: column; gap: 2px; max-width: 168px; }
+.targetRead b { color: var(--ink); }
+.app.cockpitOn .navHud { bottom: 118px; }
+.app.cockpitOn .telemetry { display: none; }
 .app.cockpitOn .thrustPad { bottom: 168px; }
 .app.cockpitOn .flightBar { top: 128px; }
 .viewport canvas:active { cursor: grabbing; }
@@ -97,6 +105,7 @@ main { position: relative; flex: 1; min-width: 0; }
 .markers { position: absolute; inset: 0; pointer-events: none; }
 .marker { position: absolute; left: 0; top: 0; font-size: 12px; text-shadow: 0 0 4px #000, 0 0 2px #000; }
 .marker i { position: absolute; width: 26px; height: 26px; margin: -13px; border: 1.5px solid; border-radius: 50%; opacity: 0.65; }
+.marker.bracket i { width: 34px; height: 34px; margin: -17px; border-radius: 2px; transform: rotate(45deg); opacity: 0.95; box-shadow: 0 0 0 1px rgba(0,0,0,0.45); }
 .marker span { position: absolute; left: 17px; top: -9px; }
 
 header, footer, .telemetry { position: absolute; z-index: 2; }
@@ -237,7 +246,9 @@ td:first-child { text-align: left; color: var(--muted); font-weight: 400; }
   .app.open .telemetry section:first-child .row:not(:nth-of-type(3)):not(:nth-of-type(4)),
   .app.open .telemetry section:nth-child(2) .row:not(:nth-of-type(2)):not(:nth-of-type(3)) { display: none; }
   .app.open .telemetry section:only-child .row { display: flex; }
-  footer { left: 8px; right: 8px; bottom: 8px; gap: 5px; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+  footer { left: 8px; right: 8px; bottom: 8px; gap: 5px; flex-wrap: wrap; overflow: visible; }
+  footer .speed { max-width: 100%; }
+  footer .speed input { width: 64px; }
   footer button { padding: 8px 10px; flex: none; }
   .speed { flex: none; }
   .paneNames { top: 78px; }
@@ -254,7 +265,13 @@ td:first-child { text-align: left; color: var(--muted); font-weight: 400; }
   .cockpitDash { left: 3%; right: 3%; bottom: 52px; gap: 3px; flex-wrap: wrap; }
   .app.cockpitOn .flightBar { top: 214px; }
   .app.cockpitOn .telemetry { display: none; }
-  .app.cockpitOn .thrustPad { right: 8px; left: auto; bottom: 118px; width: 118px; }
+  .app.cockpitOn .cockpitDash { bottom: 112px; }
+  .app.cockpitOn .thrustPad { right: 6px; left: auto; bottom: 196px; width: 118px; max-height: 32dvh; overflow-y: auto; gap: 3px; }
+  .app.cockpitOn .thrustPad button { min-width: 0; padding: 4px 3px; font-size: 11px; }
+  .app.cockpitOn .navHud { left: 6px; bottom: 196px; }
+  .app.cockpitOn .navball { width: 88px; height: 88px; }
+  .app.cockpitOn .sasRow, .app.cockpitOn .targetRead { max-width: 112px; }
+  .app.cockpitOn .sasRow button { padding: 4px 5px; font-size: 10px; }
   .app.cockpitOn .thrustRead { display: none; }
   .mfd, .annunc, .thrustBars { min-width: 0; padding: 3px 5px; }
   .mfd b { font-size: 11px; }

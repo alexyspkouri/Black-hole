@@ -44,10 +44,15 @@ export const SPIN_PRESETS = [
 export const MASS_PRESETS = [
   { massSun: 10, label: '10 M☉', detail: 'Stellar' },
   { massSun: 1e4, label: '10⁴ M☉', detail: 'Intermediate' },
-  { massSun: 4e6, label: 'Sgr A*', detail: '4×10⁶ M☉' },
+  { massSun: 4.3e6, label: 'Sgr A*', detail: '4.3×10⁶ M☉' },
   { massSun: 6.5e9, label: 'M87*', detail: '6.5×10⁹ M☉' },
 ] as const
 export const metersPerM = (mSun: number) => (G * mSun * MSUN) / C ** 2
+/** Human-scale Starship-inspired craft, metres. */
+export const SHIP_LENGTH_M = 50
+export const shipHalfGeom = (mSun: number) => (SHIP_LENGTH_M * 0.5) / metersPerM(mSun)
+/** Full 3D ship mesh is drawn inside this range; farther ships use HUD brackets. */
+export const SHIP_MESH_RANGE_M = 5000
 /** One unit of geometric acceleration (1/M) in m/s². */
 export const accelPerM = (mSun: number) => C ** 2 / metersPerM(mSun)
 

@@ -54,34 +54,33 @@ export function App() {
     const apply = () => {
       const sNow = settings.get()
       const pilot = lab.sim.canPilot && (sNow.view === 'john' || sNow.view === 'free' || sNow.view === 'split')
-      const locked = sNow.flightMode === 'locked'
-      const out = held.has('KeyW') || held.has('ArrowUp') || held.has('Space')
-      const inn = held.has('KeyS') || held.has('ArrowDown') || held.has('ShiftLeft') || held.has('ShiftRight')
-      const keyCmd = !pilot ? 0 : out && !inn ? 1 : inn && !out ? -1 : 0
-      lab.sim.setThrust(lab.sim.touchThrust || keyCmd)
-      lab.sim.setBrake(pilot && !locked && (held.has('KeyS') || held.has('ShiftLeft') || held.has('ShiftRight')) ? 1 : 0)
-      if (pilot && locked) {
-        lab.sim.setStrafe([
+      const burn = held.has('KeyW') || held.has('Space')
+      lab.sim.setMainBurn(pilot && (burn || lab.sim.touchThrust > 0) ? 1 : 0)
+      lab.sim.setThrust(0)
+      lab.sim.setBrake(pilot && (held.has('KeyS') || held.has('ShiftLeft')) ? 1 : 0)
+      if (pilot) {
+        lab.sim.setRcsTrans([
+          (held.has('KeyL') ? 1 : 0) - (held.has('KeyJ') ? 1 : 0),
+          (held.has('KeyI') ? 1 : 0) - (held.has('KeyK') ? 1 : 0),
+          (held.has('KeyW') ? 0 : 0),
+        ])
+        lab.sim.setRcsRot(
+          (held.has('ArrowUp') ? 1 : 0) - (held.has('ArrowDown') ? 1 : 0),
           (held.has('KeyD') ? 1 : 0) - (held.has('KeyA') ? 1 : 0),
           (held.has('KeyE') ? 1 : 0) - (held.has('KeyQ') ? 1 : 0),
-          0,
-        ])
-      } else lab.sim.setStrafe([0, 0, 0])
+        )
+      } else {
+        lab.sim.setRcsTrans([0, 0, 0])
+        lab.sim.setRcsRot(0, 0, 0)
+      }
       const look = lab.renderer?.look
       if (!look) return
       const view = sNow.view
-      if (!locked) {
+      if (view === 'free') {
         const yaw = (held.has('KeyD') ? 1 : 0) - (held.has('KeyA') ? 1 : 0)
-        if (view === 'free') look.free.az += yaw * 0.04
-        else if (view === 'john' || view === 'mary') look[view].yaw += yaw * 0.04
-        if (held.has('KeyQ')) {
-          if (view === 'free') look.free.el = Math.max(-1.5, look.free.el - 0.03)
-          else if (view === 'john' || view === 'mary') look[view].pitch = Math.max(-1.55, look[view].pitch - 0.03)
-        }
-        if (held.has('KeyE')) {
-          if (view === 'free') look.free.el = Math.min(1.5, look.free.el + 0.03)
-          else if (view === 'john' || view === 'mary') look[view].pitch = Math.min(1.55, look[view].pitch + 0.03)
-        }
+        look.free.az += yaw * 0.04
+        if (held.has('KeyQ')) look.free.el = Math.max(-1.5, look.free.el - 0.03)
+        if (held.has('KeyE')) look.free.el = Math.min(1.5, look.free.el + 0.03)
       }
     }
     const down = (e: KeyboardEvent) => {
@@ -89,7 +88,7 @@ export function App() {
       const views: Record<string, ViewMode> = { 1: 'john', 2: 'mary', 3: 'split', 4: 'free' }
       if (views[e.key] && !settings.get().hawkingLapse) setView(views[e.key])
       if (e.code === 'KeyP') settings.set({ paused: !settings.get().paused })
-      if (['Space', 'ArrowUp', 'ArrowDown', 'ShiftLeft', 'ShiftRight'].includes(e.code)) e.preventDefault()
+      if (['Space', 'ArrowUp', 'ArrowDown', 'ShiftLeft', 'ShiftRight', 'KeyI', 'KeyJ', 'KeyK', 'KeyL'].includes(e.code)) e.preventDefault()
       held.add(e.code)
       apply()
     }
@@ -225,41 +224,54 @@ function ThrustPad() {
   const snap = useSnapshot()
   if (!snap || !lab.sim.canPilot || s.hawkingLapse) return null
   if (s.view === 'mary') return null
-  const hold = (cmd: number) => ({
-    onPointerDown: (e: PointerEvent) => { e.preventDefault(); lab.sim.setTouchThrust(cmd) },
-    onPointerUp: () => lab.sim.setTouchThrust(0),
-    onPointerCancel: () => lab.sim.setTouchThrust(0),
-    onPointerLeave: () => lab.sim.setTouchThrust(0),
+  const holdRcs = (x: number, y: number, z: number) => ({
+    onPointerDown: (e: PointerEvent) => { e.preventDefault(); lab.sim.setRcsTrans([x, y, z]) },
+    onPointerUp: () => lab.sim.setRcsTrans([0, 0, 0]),
+    onPointerCancel: () => lab.sim.setRcsTrans([0, 0, 0]),
+    onPointerLeave: () => lab.sim.setRcsTrans([0, 0, 0]),
   })
-  const holdStrafe = (x: number, y: number) => ({
-    onPointerDown: (e: PointerEvent) => { e.preventDefault(); lab.sim.setStrafe([x, y, 0]) },
-    onPointerUp: () => lab.sim.setStrafe([0, 0, 0]),
-    onPointerCancel: () => lab.sim.setStrafe([0, 0, 0]),
-    onPointerLeave: () => lab.sim.setStrafe([0, 0, 0]),
+  const holdRot = (p: number, y: number, r: number) => ({
+    onPointerDown: (e: PointerEvent) => { e.preventDefault(); lab.sim.setRcsRot(p, y, r) },
+    onPointerUp: () => lab.sim.setRcsRot(0, 0, 0),
+    onPointerCancel: () => lab.sim.setRcsRot(0, 0, 0),
+    onPointerLeave: () => lab.sim.setRcsRot(0, 0, 0),
   })
-  const locked = s.flightMode === 'locked'
   return (
-    <div className={`thrustPad ${locked ? 'locked' : ''}`}>
-      {locked ? <>
-        <button className="primary" {...hold(1)}>Out</button>
-        <button {...hold(-1)}>In</button>
-        <div className="strafeRow">
-          <button {...holdStrafe(-1, 0)}>Left</button>
-          <button {...holdStrafe(1, 0)}>Right</button>
-        </div>
-        <div className="strafeRow">
-          <button {...holdStrafe(0, 1)}>Up</button>
-          <button {...holdStrafe(0, -1)}>Down</button>
-        </div>
-      </> : <>
-        <button className="primary" {...hold(1)}>Thrust</button>
-        <button {...hold(-1)}>Brake</button>
-      </>}
+    <div className="thrustPad">
+      <button className="primary"
+        onPointerDown={(e) => { e.preventDefault(); lab.sim.setMainBurn(1); lab.sim.setTouchThrust(1) }}
+        onPointerUp={() => { lab.sim.setMainBurn(0); lab.sim.setTouchThrust(0) }}
+        onPointerCancel={() => { lab.sim.setMainBurn(0); lab.sim.setTouchThrust(0) }}
+        onPointerLeave={() => { lab.sim.setMainBurn(0); lab.sim.setTouchThrust(0) }}>Main</button>
+      <div className="strafeRow">
+        <button {...holdRcs(-1, 0, 0)}>Left</button>
+        <button {...holdRcs(1, 0, 0)}>Right</button>
+      </div>
+      <div className="strafeRow">
+        <button {...holdRcs(0, 1, 0)}>Up</button>
+        <button {...holdRcs(0, -1, 0)}>Down</button>
+      </div>
+      <div className="strafeRow">
+        <button {...holdRcs(0, 0, 1)}>Fore</button>
+        <button {...holdRcs(0, 0, -1)}>Aft</button>
+      </div>
+      <div className="strafeRow">
+        <button {...holdRot(1, 0, 0)}>Pitch+</button>
+        <button {...holdRot(-1, 0, 0)}>Pitch−</button>
+      </div>
+      <div className="strafeRow">
+        <button {...holdRot(0, 1, 0)}>Yaw+</button>
+        <button {...holdRot(0, -1, 0)}>Yaw−</button>
+      </div>
+      <div className="strafeRow">
+        <button {...holdRot(0, 0, 1)}>Roll+</button>
+        <button {...holdRot(0, 0, -1)}>Roll−</button>
+      </div>
       <Seg<'hover' | 'coast'> label="Flight assist" value={s.hoverAssist ? 'hover' : 'coast'}
         onChange={(mode) => settings.set({ hoverAssist: mode === 'hover' })}
         options={[{ v: 'hover', label: 'Hover' }, { v: 'coast', label: 'Coast' }]} />
       <div className="thrustRead">
-        <span>{s.hoverAssist ? 'Hover holds radius with outward thrust' : 'Coast: engines off, free fall or orbit'}</span>
+        <span>Main burns along the nose. RCS translates and rotates. SAS holds a navball marker.</span>
         <span>r = {snap.john.r.toFixed(2)} M · v = {fmt(snap.john.speed, 2)} c</span>
         <span>{fmt(snap.john.gForce, 3)} g · {snap.john.orbit}</span>
         <span>ω = {fmt(snap.john.omega, 3)} /M</span>

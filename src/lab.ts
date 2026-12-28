@@ -22,7 +22,7 @@ export function resetLook() {
 }
 
 const PRESETS: Record<Experiment, Partial<Settings>> = {
-  none: { view: 'free' },
+  none: { view: 'john' },
   clocks: { view: 'split' },
   tether: { view: 'free', massSun: 1e8, probeTarget: 2 },
   missile: { view: 'free' },

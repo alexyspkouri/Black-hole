@@ -1,0 +1,128 @@
+import { useEffect, useRef } from 'react'
+import { lab } from '../lab.ts'
+import { add, dot, len, norm, scale, type Vec3 } from '../physics/metric.ts'
+import { C, fmt } from '../physics/units.ts'
+import { useSettings, useSnapshot } from '../sim/store.ts'
+import type { SasMode } from '../sim/attitude.ts'
+
+const MARKS: { id: SasMode; label: string; color: string }[] = [
+  { id: 'prograde', label: 'PG', color: '#f5d76e' },
+  { id: 'retrograde', label: 'RG', color: '#f5d76e' },
+  { id: 'radialOut', label: 'OUT', color: '#7ad0ff' },
+  { id: 'radialIn', label: 'IN', color: '#7ad0ff' },
+  { id: 'target', label: 'TGT', color: '#ff8d8d' },
+]
+
+function project(dir: Vec3, fwd: Vec3, right: Vec3, up: Vec3) {
+  const z = dot(dir, fwd)
+  if (z < 0.05) return null
+  return { x: dot(dir, right) / z, y: dot(dir, up) / z }
+}
+
+export function NavHud() {
+  const s = useSettings()
+  const snap = useSnapshot()
+  const ball = useRef<HTMLCanvasElement>(null)
+  const hits = useRef<{ id: SasMode; x: number; y: number }[]>([])
+  useEffect(() => {
+    let raf = 0
+    const draw = () => {
+      raf = requestAnimationFrame(draw)
+      const cv = ball.current
+      const sim = lab.sim
+      if (!cv || !sim.canPilot) return
+      const ctx = cv.getContext('2d')
+      if (!ctx) return
+      const w = cv.width
+      const h = cv.height
+      ctx.clearRect(0, 0, w, h)
+      ctx.fillStyle = '#0b1220'
+      ctx.beginPath()
+      ctx.arc(w / 2, h / 2, w * 0.46, 0, Math.PI * 2)
+      ctx.fill()
+      ctx.strokeStyle = '#8aa0b8'
+      ctx.stroke()
+      const att = sim.attitude
+      const right = norm([
+        att.forward[1] * att.up[2] - att.forward[2] * att.up[1],
+        att.forward[2] * att.up[0] - att.forward[0] * att.up[2],
+        att.forward[0] * att.up[1] - att.forward[1] * att.up[0],
+      ])
+      const vel: Vec3 = [sim.ship.u[1], sim.ship.u[2], sim.ship.u[3]]
+      const dirs: Record<string, Vec3 | null> = {
+        prograde: len(vel) > 1e-5 ? norm(vel) : null,
+        retrograde: len(vel) > 1e-5 ? scale(norm(vel), -1) : null,
+        radialOut: norm(sim.johnPos),
+        radialIn: scale(norm(sim.johnPos), -1),
+        target: norm(add(sim.maryWorld(), sim.johnPos, -1)),
+      }
+      hits.current = []
+      for (const m of MARKS) {
+        const d = dirs[m.id]
+        if (!d) continue
+        const p = project(d, att.forward, right, att.up)
+        if (!p) continue
+        const x = w / 2 + p.x * w * 0.38
+        const y = h / 2 - p.y * h * 0.38
+        hits.current.push({ id: m.id, x: x / w, y: y / h })
+        ctx.fillStyle = m.color
+        ctx.beginPath()
+        ctx.arc(x, y, 5, 0, Math.PI * 2)
+        ctx.fill()
+        ctx.fillStyle = '#e7eaf0'
+        ctx.font = '10px sans-serif'
+        ctx.fillText(m.label, x + 7, y + 3)
+      }
+      ctx.strokeStyle = '#d7e4f5'
+      ctx.beginPath()
+      ctx.moveTo(w / 2 - 8, h / 2)
+      ctx.lineTo(w / 2 + 8, h / 2)
+      ctx.moveTo(w / 2, h / 2 - 8)
+      ctx.lineTo(w / 2, h / 2 + 8)
+      ctx.stroke()
+    }
+    raf = requestAnimationFrame(draw)
+    return () => cancelAnimationFrame(raf)
+  }, [])
+
+  if (!snap || !lab.sim.canPilot || s.view === 'mary' || s.hawkingLapse) return null
+  const read = lab.sim.targetReadout()
+  const rangeLabel = read.meters < 1000 ? `${fmt(read.meters, 3)} m` : read.meters < 1e7 ? `${fmt(read.meters / 1000, 3)} km` : `${fmt(read.meters / read.rs, 3)} r_s`
+  const closeMs = read.closing * C
+  void snap
+  return (
+    <div className="navHud">
+      <canvas ref={ball} className="navball" width={148} height={148} aria-label="Navball"
+        onClick={(e) => {
+          const box = e.currentTarget.getBoundingClientRect()
+          const x = (e.clientX - box.left) / box.width
+          const y = (e.clientY - box.top) / box.height
+          let best: SasMode | null = null
+          let bestD = 0.12
+          for (const h of hits.current) {
+            const d = Math.hypot(h.x - x, h.y - y)
+            if (d < bestD) { bestD = d; best = h.id }
+          }
+          if (best) lab.sim.setSas(best)
+        }} />
+      <div className="sasRow">
+        {MARKS.map((m) => (
+          <button key={m.id} aria-pressed={lab.sim.sas === m.id} onClick={() => lab.sim.setSas(m.id)}>{m.label}</button>
+        ))}
+        <button aria-pressed={lab.sim.sas === 'free'} onClick={() => lab.sim.setSas('free')}>Free</button>
+      </div>
+      <div className="targetRead">
+        <span>Target Mary</span>
+        <b>{rangeLabel}</b>
+        <span>{fmt(read.meters / read.rs, 4)} r_s</span>
+        <span>closing {fmt(closeMs, 3)} m/s</span>
+        <span>dτ target / dτ you {fmt(read.clock, 3)}</span>
+        <button onClick={() => {
+          lab.sim.placeFormation()
+          const look = lab.renderer?.look.john
+          if (look) { look.yaw = 0; look.pitch = 0 }
+        }}>Formation</button>
+      </div>
+    </div>
+  )
+}
