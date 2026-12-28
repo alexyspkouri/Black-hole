@@ -4,7 +4,8 @@ import { add, dot, len, norm, scale, type Vec3 } from '../physics/metric.ts'
 import { C, fmt } from '../physics/units.ts'
 import { useSettings, useSnapshot } from '../sim/store.ts'
 import type { SasMode } from '../sim/attitude.ts'
-import { TARGETS, type BodyId } from '../sim/bodies.ts'
+import { TARGETS } from '../sim/bodies.ts'
+import { net } from '../net/client.ts'
 
 const MARKS: { id: SasMode; label: string; color: string }[] = [
   { id: 'prograde', label: 'PG', color: '#f5d76e' },
@@ -95,8 +96,9 @@ export function NavHud() {
   return (
     <div className="navHud">
       <label className="targetPick">Target
-        <select value={lab.sim.targetId} onChange={(e) => lab.sim.setTarget(e.target.value as BodyId)}>
-          {TARGETS.map((t) => <option key={t.id} value={t.id}>{t.label}</option>)}
+        <select value={lab.sim.targetId} onChange={(e) => lab.sim.setTarget(e.target.value)}>
+          {TARGETS.filter((t) => !(s.multiplayer && t.id === 'mary')).map((t) => <option key={t.id} value={t.id}>{t.label}</option>)}
+          {net.roster.map((peer) => <option key={peer.id} value={`peer:${peer.id}`}>{peer.callsign}</option>)}
         </select>
       </label>
       <canvas ref={ball} className="navball" width={148} height={148} aria-label="Navball"
@@ -139,12 +141,12 @@ export function NavHud() {
         <span>speed {fmt(read.speed * C, 3)} m/s</span>
         <span>target clock / yours {fmt(read.clock, 3)}</span>
         <button onClick={() => lab.sim.quickApproach()}>Quick approach</button>
-        <button onClick={() => {
+        {!s.multiplayer && <button onClick={() => {
           lab.sim.placeFormation()
           lab.sim.setTarget('mary')
           const look = lab.renderer?.look.john
           if (look) { look.yaw = 0; look.pitch = 0 }
-        }}>Formation</button>
+        }}>Formation</button>}
       </div>
     </div>
   )

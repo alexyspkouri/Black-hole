@@ -4,6 +4,7 @@ import { MATERIALS, MASS_PRESETS, PAGE_TIME, SPIN_PRESETS, diskTempForMass, fmt,
 import { settings, useSettings, useSnapshot, type Experiment, type FirePoint, type HorizonModel, type Passband, type Quality, type Snapshot, type ViewMode } from '../sim/store.ts'
 import { BoundaryMap, GREEN, JOHN, LightConeMap, LineChart, MARY } from './charts.tsx'
 import { Viewport } from './Viewport.tsx'
+import { ModeBar, Roster } from './Lobby.tsx'
 
 type BadgeKind = 'gr' | 'semi' | 'spec'
 const BADGES: Record<BadgeKind, string> = {
@@ -116,6 +117,7 @@ export function App() {
         <Viewport />
         <header>
           <h1>Event Horizon Lab</h1>
+          <ModeBar />
           <MassBar />
           <BandBar />
           <Seg<ViewMode> label="Observer" value={s.view} onChange={setView}
@@ -130,6 +132,7 @@ export function App() {
         <Transport />
         <FlightBar />
         <ThrustPad />
+        <Roster />
       </main>
       <aside>
         <button className="handle" onClick={() => setOpen(!open)} aria-expanded={open}>
@@ -167,13 +170,14 @@ function Transport() {
           l.pitch = 0
         }}>Mary: turn round</button>
       )}
-      <button aria-pressed={s.realtime} onClick={() => settings.set({ realtime: !s.realtime, rate: s.realtime ? 1.5 : 8 })}>
+      {!s.multiplayer && <button aria-pressed={s.realtime} onClick={() => settings.set({ realtime: !s.realtime, rate: s.realtime ? 1.5 : 8 })}>
         {s.realtime ? 'Real time' : 'Sim speed'}
-      </button>
-      <label className="speed">Speed
+      </button>}
+      {!s.multiplayer && <label className="speed">Speed
         <input type="range" min={-1} max={maxLog} step={0.05} value={Math.min(maxLog, Math.log10(Math.max(s.rate, 0.1)))} onChange={(e) => settings.set({ rate: 10 ** Number(e.target.value) })} />
         <b>{s.realtime ? `${fmt(s.rate, 2)}× real` : `${fmt(s.rate, 2)} M/s`}</b>
-      </label>
+      </label>}
+      {s.multiplayer && <span className="roomClock">Room clock · warp off</span>}
     </footer>
   )
 }
@@ -183,7 +187,7 @@ function MassBar() {
   return (
     <div className="massBar" role="group" aria-label="Black hole mass">
       {MASS_PRESETS.map((p) => (
-        <button key={p.massSun} aria-pressed={s.massSun === p.massSun} onClick={() => settings.set({ massSun: p.massSun, diskTemp: diskTempForMass(p.massSun) })}>
+        <button key={p.massSun} aria-pressed={s.massSun === p.massSun} disabled={s.multiplayer} onClick={() => settings.set({ massSun: p.massSun, diskTemp: diskTempForMass(p.massSun) })}>
           <b>{p.label}</b>
           <span>{fmtTime(interiorFallSeconds(p.massSun))} inside</span>
         </button>

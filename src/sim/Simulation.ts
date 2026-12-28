@@ -11,7 +11,7 @@ import { MATERIALS, C, G_EARTH, accelPerM, evaporationTime, hawkingTemperature, 
 import { applyRates, orthonormal, rightOf, sasDirection, slewToward, type Attitude, type SasMode } from './attitude.ts'
 import { settings, type Settings, type Snapshot } from './store.ts'
 import {
-  altitudeOf, bodyStates, closingSpeed, planetVelocityAt, soiRadius, surfacePoint, type BodyId, type BodyState,
+  altitudeOf, bodyStates, closingSpeed, planetVelocityAt, soiRadius, surfacePoint, type BodyState,
 } from './bodies.ts'
 
 const DEG = Math.PI / 180
@@ -87,7 +87,8 @@ export class Simulation {
   private johnHistP: Vec3[] = [johnCameraPos(14, false), johnCameraPos(14, false)]
   private arriveR = 14
   band: { rin: number; rout: number } | null = { rin: 6, rout: 24 }
-  targetId: BodyId = 'mary'
+  targetId: string = 'mary'
+  peers: import('../net/client.ts').PeerShip[] = []
   landed = false
   legs = 0
   legsWanted = false
@@ -169,8 +170,36 @@ export class Simulation {
     if (s.experiment === 'clocks') this.schedulePulses()
   }
 
-  setTarget(id: BodyId) {
+  setTarget(id: string) {
     this.targetId = id
+  }
+
+  peerTarget() {
+    if (!this.targetId.startsWith('peer:')) return null
+    return this.peers.find((p) => p.id === this.targetId.slice(5)) ?? null
+  }
+
+  syncCoordinateTime(T: number) {
+    const dT = T - this.T
+    this.T = T
+    this.bodies = bodyStates(T, settings.get().massSun)
+    if (dT > 0 && this.canPilot) {
+      const u0 = Math.max(this.ship.u[0], 0.2)
+      this.ship = { ...this.ship, t: T, tau: this.ship.tau + dT / u0 }
+    }
+    if (this.landed) this.pinToSurface(0)
+  }
+
+  placeMultiplayerSlot(slot: number) {
+    const spin = this.geo.a ?? 0
+    const side = rightOf(this.attitude)
+    const gap = ((slot % 8) * 90 + 40) / metersPerM(settings.get().massSun)
+    const pos = add(this.johnPos, side, gap)
+    this.ship = hoverShip(pos, this.T, this.ship.tau, 1, spin)
+    this.johnPos = pos
+    this.rJ = ksRadius(pos, spin)
+    this.landed = false
+    this.formation = false
   }
 
   setLegs(on: boolean) {
@@ -186,11 +215,15 @@ export class Simulation {
   }
 
   targetWorld(): Vec3 {
+    const peer = this.peerTarget()
+    if (peer) return peer.pos
     const body = this.targetBody()
     return body ? body.pos : this.maryWorld()
   }
 
   targetVelocity(): Vec3 {
+    const peer = this.peerTarget()
+    if (peer) return peer.vel
     const body = this.targetBody()
     if (body) return body.vel
     const vj: Vec3 = this.canPilot ? [this.ship.u[1], this.ship.u[2], this.ship.u[3]] : [0, 0, 0]
@@ -256,7 +289,27 @@ export class Simulation {
 
   quickApproach() {
     const body = this.targetBody()
-    if (!body || !this.canPilot) return
+    if (!this.canPilot) return
+    const peer = this.peerTarget()
+    if (peer) {
+      const spin = this.geo.a ?? 0
+      const away = norm(add(this.johnPos, peer.pos, -1))
+      const gap = 80 / metersPerM(settings.get().massSun)
+      const pos = add(peer.pos, len(away) > 0 ? away : [1, 0, 0], gap)
+      const u = normalizeTimelike([1, peer.vel[0], peer.vel[1], peer.vel[2]], pos, 1, spin)
+      this.ship = { t: this.T, pos, u, tau: this.ship.tau }
+      this.johnPos = pos
+      this.attitude = orthonormal(peer.forward, peer.up)
+      this.nose = this.attitude.forward
+      this.landed = false
+      this.rJ = ksRadius(pos, spin)
+      this.john = { ...this.john, r: this.rJ, T: this.T }
+      this.sas = 'free'
+      this.epoch++
+      this.hoverOff()
+      return
+    }
+    if (!body) return
     const spin = this.geo.a ?? 0
     if (body.spec.kind === 'planet') {
       // Near side, between the planet and Sgr A*, so the disk and the Milky Way are above the local horizon.
@@ -296,7 +349,7 @@ export class Simulation {
 
   get maryPresent() {
     const s = settings.get()
-    return s.experiment !== 'photon' && s.experiment !== 'tether' && !s.hawkingLapse
+    return s.experiment !== 'photon' && s.experiment !== 'tether' && !s.hawkingLapse && !s.multiplayer
   }
 
   get canPilot() {
@@ -361,12 +414,15 @@ export class Simulation {
     const meters = range * metersPerM(settings.get().massSun)
     const rs = 2 * metersPerM(settings.get().massSun)
     const body = this.targetBody()
-    const targetRate = body
-      ? Math.sqrt(Math.max(fOf(Math.max(len(body.pos), 0.05), this.geo), 1e-6))
-      : Math.sqrt(Math.max(fOf(Math.max(len(this.maryWorld()), 0.05), this.geo), 1e-6))
+    const peer = this.peerTarget()
+    const targetRate = peer
+      ? peer.clock
+      : body
+        ? Math.sqrt(Math.max(fOf(Math.max(len(body.pos), 0.05), this.geo), 1e-6))
+        : Math.sqrt(Math.max(fOf(Math.max(len(this.maryWorld()), 0.05), this.geo), 1e-6))
     const johnRate = this.canPilot ? 1 / Math.max(this.ship.u[0], 0.2) : Math.sqrt(Math.max(fOf(this.rJ, this.geo), 1e-6))
-    const speed = body ? len(body.vel) : 0
-    return { meters, rs, closing, clock: targetRate / Math.max(johnRate, 1e-4), name: body?.spec.name ?? 'Mary', speed }
+    const speed = peer ? len(peer.vel) : body ? len(body.vel) : 0
+    return { meters, rs, closing, clock: targetRate / Math.max(johnRate, 1e-4), name: peer?.callsign ?? body?.spec.name ?? 'Mary', speed }
   }
 
   maryWorld(T = this.T): Vec3 {
@@ -507,7 +563,9 @@ export class Simulation {
       this.lapse = Math.min(this.lapse + dtReal / LAPSE_SECONDS, 1.05)
       return
     }
-    let dT = s.realtime ? (dtReal * s.rate) / secondsPerM(s.massSun) : dtReal * s.rate
+    let dT = s.multiplayer
+      ? dtReal / secondsPerM(s.massSun)
+      : s.realtime ? (dtReal * s.rate) / secondsPerM(s.massSun) : dtReal * s.rate
     this.bodies = bodyStates(this.T, s.massSun)
     dT *= this.warpFactor(dT)
     const Tprev = this.T

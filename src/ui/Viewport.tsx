@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { applyUrl, lab } from '../lab.ts'
+import { net } from '../net/client.ts'
 import { LabRenderer, type Pane } from '../render/Renderer.ts'
 import { settings, snapshot, useSettings, useSnapshot } from '../sim/store.ts'
 import { CockpitLayer } from './Cockpit.tsx'
@@ -40,6 +41,7 @@ export function Viewport() {
       const dt = (now - last) / 1000
       last = now
       lab.sim.step(Math.min(dt, 0.1))
+      net.frame()
       r.render(dt)
       const sNow = settings.get()
       if (sNow.cockpit && sNow.view !== 'free') {

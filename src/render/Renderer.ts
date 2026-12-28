@@ -8,7 +8,7 @@ import { accumFrag, compositeFrag, downFrag, fullscreenVert, noiseBakeFrag, upFr
 import { blackbodyTable } from './blackbody.ts'
 import { cross, fOf, imageDirection, norm, scale, unaberrate, type Vec3 } from '../physics/metric.ts'
 import { buildTetrad, localSpeed, staticVelocity } from '../physics/kerr.ts'
-import { tidal } from '../physics/units.ts'
+import { metersPerM, tidal } from '../physics/units.ts'
 import { AXIS, SIDE, UP, WALL, johnWorldPos, type SimObject, type Simulation } from '../sim/Simulation.ts'
 import { settings, type Settings } from '../sim/store.ts'
 
@@ -150,6 +150,11 @@ export class LabRenderer {
       uBodyCol: { value: Array.from({ length: 5 }, () => new Vector3()) },
       uBodyVel: { value: Array.from({ length: 5 }, () => new Vector4()) },
       uLegs: { value: 0 }, uDust: { value: 0 },
+      uPeerCount: { value: 0 },
+      uPeerRel: { value: Array.from({ length: 8 }, () => new Vector3()) },
+      uPeerFwd: { value: Array.from({ length: 8 }, () => new Vector3(0, 0, 1)) },
+      uPeerUp: { value: Array.from({ length: 8 }, () => new Vector3(0, 1, 0)) },
+      uPeerFx: { value: Array.from({ length: 8 }, () => new Vector4()) },
     })
     this.down = mat(downFrag, { tSrc: { value: null }, uTexel: { value: new Vector2() }, uFirst: { value: 0 } })
     this.up = mat(upFrag, { tSrc: { value: null }, uTexel: { value: new Vector2() }, uGain: { value: 1 } })
@@ -522,6 +527,20 @@ export class LabRenderer {
       u.uLegs.value = sim.legs
       const surf = sim.surfaceReadout()
       u.uDust.value = surf && (sim.mainBurn > 0.05 || sim.landed) && surf.aglM < 800 ? Math.min(1, sim.mainBurn + (sim.landed ? 0.15 : 0)) : 0
+      const peerRange = sim.shipMeshRange()
+      const nearPeers = sim.peers
+        .map((peer) => ({ peer, dist: Math.hypot(peer.pos[0] - c.pos[0], peer.pos[1] - c.pos[1], peer.pos[2] - c.pos[2]) }))
+        .filter((item) => item.dist < peerRange)
+        .sort((a, b) => a.dist - b.dist)
+        .slice(0, 8)
+      u.uPeerCount.value = nearPeers.length
+      nearPeers.forEach((item, i) => {
+        const peer = item.peer
+        ;(u.uPeerRel.value as Vector3[])[i].set(peer.pos[0] - c.pos[0], peer.pos[1] - c.pos[1], peer.pos[2] - c.pos[2])
+        ;(u.uPeerFwd.value as Vector3[])[i].set(...peer.forward)
+        ;(u.uPeerUp.value as Vector3[])[i].set(...peer.up)
+        ;(u.uPeerFx.value as Vector4[])[i].set(peer.burn, peer.rcs, peer.legs, peer.color[2] > peer.color[0] ? 1 : 0)
+      })
       const own = p.pane === 'mary' ? 'mary' : p.pane === 'john' ? 'john' : ''
       objs.forEach((o, i) => (u.uObjP.value as Vector4[])[i].set(o.e, o.before ? 1 : 0, o.after ? 1 : 0, o.id === own || (o.id === 'pulse' && own && o.type === (own === 'mary' ? 4 : 5)) ? 1 : 0))
       // Mary never sees her own hull; John at 3M sees his once light has gone round the hole.
@@ -637,6 +656,31 @@ export class LabRenderer {
             label = `${base.label} · ${range}`
         }
         out.push({ pane: p.pane, id: key, x, y, label, color: base.color, bracket: craft })
+      }
+      for (const peer of sim.peers) {
+        const rel: Vec3 = [peer.pos[0] - c.pos[0], peer.pos[1] - c.pos[1], peer.pos[2] - c.pos[2]]
+        const dist = Math.hypot(...rel) || 1
+        let d: Vec3 = [rel[0] / dist, rel[1] / dist, rel[2] / dist]
+        d = unaberrate(d, this.markerBeta(p.pane, c))
+        const z = d[0] * c.fwd[0] + d[1] * c.fwd[1] + d[2] * c.fwd[2]
+        if (z < 0.05) continue
+        const t = tanFov(c.fov, p)
+        const px = (d[0] * c.right[0] + d[1] * c.right[1] + d[2] * c.right[2]) / z / t
+        const py = (d[0] * c.up[0] + d[1] * c.up[1] + d[2] * c.up[2]) / z / t
+        const x = p.x + p.w / 2 + (px * p.h) / 2
+        const y = p.y + p.h / 2 - (py * p.h) / 2
+        if (x < p.x + 8 || x > p.x + p.w - 8 || y < p.y + 8 || y > p.y + p.h - 8) continue
+        const meters = dist * metersPerM(s.massSun)
+        const rangeLabel = meters < 1000 ? `${meters.toFixed(0)} m` : meters < 1e7 ? `${(meters / 1000).toFixed(2)} km` : `${(meters / (2 * metersPerM(s.massSun))).toFixed(3)} r_s`
+        const selected = sim.targetId === `peer:${peer.id}`
+        out.push({
+          pane: p.pane,
+          id: `${p.pane}-peer-${peer.id}`,
+          x, y,
+          label: `${peer.callsign} · ${rangeLabel} · dτ/dt ${peer.clock.toFixed(3)}`,
+          color: selected ? '#ffe08a' : '#9ad7ff',
+          bracket: true,
+        })
       }
       for (const body of bodies) {
         const rel: Vec3 = [body.pos[0] - c.pos[0], body.pos[1] - c.pos[1], body.pos[2] - c.pos[2]]
