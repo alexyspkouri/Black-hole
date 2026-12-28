@@ -4,6 +4,7 @@ import { add, dot, len, norm, scale, type Vec3 } from '../physics/metric.ts'
 import { C, fmt } from '../physics/units.ts'
 import { useSettings, useSnapshot } from '../sim/store.ts'
 import type { SasMode } from '../sim/attitude.ts'
+import { TARGETS, type BodyId } from '../sim/bodies.ts'
 
 const MARKS: { id: SasMode; label: string; color: string }[] = [
   { id: 'prograde', label: 'PG', color: '#f5d76e' },
@@ -54,7 +55,7 @@ export function NavHud() {
         retrograde: len(vel) > 1e-5 ? scale(norm(vel), -1) : null,
         radialOut: norm(sim.johnPos),
         radialIn: scale(norm(sim.johnPos), -1),
-        target: norm(add(sim.maryWorld(), sim.johnPos, -1)),
+        target: norm(add(sim.targetWorld(), sim.johnPos, -1)),
       }
       hits.current = []
       for (const m of MARKS) {
@@ -89,9 +90,15 @@ export function NavHud() {
   const read = lab.sim.targetReadout()
   const rangeLabel = read.meters < 1000 ? `${fmt(read.meters, 3)} m` : read.meters < 1e7 ? `${fmt(read.meters / 1000, 3)} km` : `${fmt(read.meters / read.rs, 3)} r_s`
   const closeMs = read.closing * C
+  const surface = lab.sim.surfaceReadout()
   void snap
   return (
     <div className="navHud">
+      <label className="targetPick">Target
+        <select value={lab.sim.targetId} onChange={(e) => lab.sim.setTarget(e.target.value as BodyId)}>
+          {TARGETS.map((t) => <option key={t.id} value={t.id}>{t.label}</option>)}
+        </select>
+      </label>
       <canvas ref={ball} className="navball" width={148} height={148} aria-label="Navball"
         onClick={(e) => {
           const box = e.currentTarget.getBoundingClientRect()
@@ -111,14 +118,30 @@ export function NavHud() {
         ))}
         <button aria-pressed={lab.sim.sas === 'free'} onClick={() => lab.sim.setSas('free')}>Free</button>
       </div>
+      {surface && (
+        <div className="targetRead surfaceRead">
+          <span>{surface.landed ? 'LANDED' : 'Surface'} · {surface.name}</span>
+          <span>AGL {surface.aglM < 1000 ? `${fmt(surface.aglM, 3)} m` : `${fmt(surface.aglM / 1000, 3)} km`}</span>
+          <span>vertical {fmt(surface.verticalMs, 3)} m/s</span>
+          <span>horizontal {fmt(surface.horizontalMs, 3)} m/s</span>
+          <span>gravity {fmt(surface.g, 3)} m/s²</span>
+          <span>surface clock {fmt(surface.clock, 3)} × distant</span>
+          <button aria-pressed={lab.sim.legsWanted || surface.legs > 0.5} onClick={() => lab.sim.setLegs(!lab.sim.legsWanted)}>
+            {surface.legs > 0.5 ? 'Legs down' : 'Landing legs'}
+          </button>
+        </div>
+      )}
       <div className="targetRead">
-        <span>Target Mary</span>
+        <span>Target {read.name}</span>
         <b>{rangeLabel}</b>
         <span>{fmt(read.meters / read.rs, 4)} r_s</span>
         <span>closing {fmt(closeMs, 3)} m/s</span>
-        <span>dτ target / dτ you {fmt(read.clock, 3)}</span>
+        <span>speed {fmt(read.speed * C, 3)} m/s</span>
+        <span>target clock / yours {fmt(read.clock, 3)}</span>
+        <button onClick={() => lab.sim.quickApproach()}>Quick approach</button>
         <button onClick={() => {
           lab.sim.placeFormation()
+          lab.sim.setTarget('mary')
           const look = lab.renderer?.look.john
           if (look) { look.yaw = 0; look.pitch = 0 }
         }}>Formation</button>

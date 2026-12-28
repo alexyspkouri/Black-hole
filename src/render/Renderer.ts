@@ -144,6 +144,12 @@ export class LabRenderer {
       uJohnRel: { value: new Vector3() }, uMaryRel: { value: new Vector3() },
       uJohnFwd: { value: new Vector3(0, 0, 1) }, uJohnUp: { value: new Vector3(0, 1, 0) },
       uMaryFwd: { value: new Vector3(0, 0, 1) }, uMaryUp: { value: new Vector3(0, 1, 0) },
+      uBodyCount: { value: 0 },
+      uBodyRel: { value: Array.from({ length: 5 }, () => new Vector3()) },
+      uBodyRad: { value: Array.from({ length: 5 }, () => new Vector4()) },
+      uBodyCol: { value: Array.from({ length: 5 }, () => new Vector3()) },
+      uBodyVel: { value: Array.from({ length: 5 }, () => new Vector4()) },
+      uLegs: { value: 0 }, uDust: { value: 0 },
     })
     this.down = mat(downFrag, { tSrc: { value: null }, uTexel: { value: new Vector2() }, uFirst: { value: 0 } })
     this.up = mat(upFrag, { tSrc: { value: null }, uTexel: { value: new Vector2() }, uGain: { value: 1 } })
@@ -503,7 +509,19 @@ export class LabRenderer {
       ;(u.uMaryFwd.value as Vector3).set(...sim.attitude.forward)
       ;(u.uMaryUp.value as Vector3).set(...sim.attitude.up)
       u.uTanFov.value = tanFov(c.fov, p)
-      u.uRSky.value = Math.max(80, Math.hypot(...c.pos) * 1.6)
+      u.uRSky.value = Math.max(180, Math.hypot(...c.pos) * 1.6)
+      const bodies = sim.bodyList()
+      u.uBodyCount.value = s.experiment === 'none' && !lapse ? Math.min(5, bodies.length) : 0
+      bodies.slice(0, 5).forEach((body, i) => {
+        ;(u.uBodyRel.value as Vector3[])[i].set(body.pos[0] - c.pos[0], body.pos[1] - c.pos[1], body.pos[2] - c.pos[2])
+        ;(u.uBodyRad.value as Vector4[])[i].set(body.radius, body.relief, body.spec.seed, body.spec.ice ? 1 : 0)
+        ;(u.uBodyCol.value as Vector3[])[i].set(...body.spec.color)
+        const spin = body.spec.kind === 'star' ? -1 : body.spec.ice ? sim.T * 0.015 : sim.T * 0.021
+        ;(u.uBodyVel.value as Vector4[])[i].set(body.vel[0], body.vel[1], body.vel[2], spin)
+      })
+      u.uLegs.value = sim.legs
+      const surf = sim.surfaceReadout()
+      u.uDust.value = surf && (sim.mainBurn > 0.05 || sim.landed) && surf.aglM < 800 ? Math.min(1, sim.mainBurn + (sim.landed ? 0.15 : 0)) : 0
       const own = p.pane === 'mary' ? 'mary' : p.pane === 'john' ? 'john' : ''
       objs.forEach((o, i) => (u.uObjP.value as Vector4[])[i].set(o.e, o.before ? 1 : 0, o.after ? 1 : 0, o.id === own || (o.id === 'pulse' && own && o.type === (own === 'mary' ? 4 : 5)) ? 1 : 0))
       // Mary never sees her own hull; John at 3M sees his once light has gone round the hole.
@@ -579,6 +597,7 @@ export class LabRenderer {
     const { sim } = this
     const out: (Marker & { pane: Pane })[] = []
     const objs = sim.objects().filter((o) => o.id !== 'pulse')
+    const bodies = s.experiment === 'none' ? sim.bodyList() : []
     let k = 0
     this.robin++
     for (const p of this.panes()) {
@@ -618,6 +637,22 @@ export class LabRenderer {
             label = `${base.label} · ${range}`
         }
         out.push({ pane: p.pane, id: key, x, y, label, color: base.color, bracket: craft })
+      }
+      for (const body of bodies) {
+        const rel: Vec3 = [body.pos[0] - c.pos[0], body.pos[1] - c.pos[1], body.pos[2] - c.pos[2]]
+        const dist = Math.hypot(...rel) || 1
+        let d: Vec3 = [rel[0] / dist, rel[1] / dist, rel[2] / dist]
+        d = unaberrate(d, this.markerBeta(p.pane, c))
+        const z = d[0] * c.fwd[0] + d[1] * c.fwd[1] + d[2] * c.fwd[2]
+        if (z < 0.05) continue
+        const t = tanFov(c.fov, p)
+        const px = (d[0] * c.right[0] + d[1] * c.right[1] + d[2] * c.right[2]) / z / t
+        const py = (d[0] * c.up[0] + d[1] * c.up[1] + d[2] * c.up[2]) / z / t
+        const x = p.x + p.w / 2 + (px * p.h) / 2
+        const y = p.y + p.h / 2 - (py * p.h) / 2
+        if (x < p.x + 8 || x > p.x + p.w - 8 || y < p.y + 8 || y > p.y + p.h - 8) continue
+        const selected = sim.targetId === body.spec.id
+        out.push({ pane: p.pane, id: p.pane + body.spec.id, x, y, label: body.spec.name, color: selected ? '#ffe08a' : '#d5deea', bracket: selected })
       }
     }
     return out
