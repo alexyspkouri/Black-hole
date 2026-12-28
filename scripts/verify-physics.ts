@@ -224,6 +224,34 @@ assert('radio passband stays open', passbandResponse(20, 'radio') === 1)
 check('Sgr A* 50 m ship is far below one M', shipHalfGeom(4.3e6) * metersPerM(4.3e6), 25, 1e-9)
 assert('Sgr A* ship is sub-kilometre in geometric units', shipHalfGeom(4.3e6) < 1e-7)
 {
+  const { BODY_SPECS, bodyStates, orbitState, terrainHeight, planetRadius } = await import('../src/sim/bodies.ts')
+  const s2 = BODY_SPECS.find((b) => b.id === 's2')!
+  const a = orbitState(s2, 0)
+  const period = 2 * Math.PI * Math.pow(s2.a, 1.5)
+  const b = orbitState(s2, period)
+  const r0 = Math.hypot(...a.pos)
+  const r1 = Math.hypot(...b.pos)
+  assert('S2 stays on its ellipse after one Kepler period', Math.abs(r0 - r1) < 0.4 && r0 > s2.a * (1 - s2.e) - 0.2)
+  const worlds = bodyStates(0, 4.3e6).filter((w) => w.spec.kind === 'planet')
+  assert('both Sgr A* worlds stay inside a metre-scale radius', worlds.every((w) => w.radius * 6.35e9 < 8e6))
+  const peri = worlds[0]
+  const h1 = terrainHeight([0.2, 0.7, 0.68], peri.spec, peri.radius)
+  const h2 = terrainHeight([0.2, 0.7, 0.68], peri.spec, peri.radius)
+  assert('terrain height is deterministic', h1 === h2)
+  assert('terrain stays within the rendered relief', Math.abs(h1) < peri.relief * 1.4)
+  assert('stellar planet radius stays inside its orbit', planetRadius(worlds[0].spec, 10, worlds[0].spec.a * (1 - worlds[0].spec.e)) < worlds[0].spec.a * 0.2)
+  const speeds = bodyStates(0, 4.3e6).filter((b) => b.spec.kind === 'star').map((b) => Math.hypot(...b.vel))
+  assert('S-stars keep bound orbital speeds', speeds.every((v) => v > 0.02 && v < 0.55))
+  const world = BODY_SPECS.find((b) => b.id === 'periastron')!
+  const t0 = 1.7
+  const dt = 1e-3
+  const p0 = orbitState(world, t0)
+  const p1 = orbitState(world, t0 + dt)
+  const fd = Math.hypot(p1.pos[0] - p0.pos[0], p1.pos[1] - p0.pos[1], p1.pos[2] - p0.pos[2]) / dt
+  const stored = Math.hypot(...p0.vel)
+  assert('planet velocity matches its advancing orbit', Math.abs(fd - stored) / stored < 2e-3)
+}
+{
   const { statSync } = await import('node:fs')
   const sky4 = statSync(new URL('../public/starmap_2020_4k.webp', import.meta.url)).size
   const sky8 = statSync(new URL('../public/starmap_2020_8k.webp', import.meta.url)).size

@@ -3,13 +3,16 @@ import {
   onePlusZJohnToMary, onePlusZMaryToJohn, scale, stableDiskBand, staticRadius, type Geometry, type Path, type Vec3,
 } from '../physics/metric.ts'
 import {
-  buildTetrad, ergosphereRadius, frameDragOmega, hoverShip, inErgosphere, kerrIsco, ksRadius, localSpeed, orbitalStatus,
+  buildTetrad, ergosphereRadius, frameDragOmega, hoverShip, inErgosphere, kerrIsco, ksRadius, localSpeed, normalizeTimelike, orbitalStatus,
   spinAxisAngle, staticVelocity, stepShip3, type Ship3,
 } from '../physics/kerr.ts'
 import { hoverAccel, hoverState, INTERIOR_TAU, MAX_THRUST, type FlightState } from '../physics/thrust.ts'
-import { MATERIALS, G_EARTH, accelPerM, evaporationTime, hawkingTemperature, massForTemperature, metersPerM, secondsPerM, shipHalfGeom, tetherTension, SHIP_MESH_RANGE_M } from '../physics/units.ts'
+import { MATERIALS, C, G_EARTH, accelPerM, evaporationTime, hawkingTemperature, massForTemperature, metersPerM, secondsPerM, shipHalfGeom, tetherTension, SHIP_MESH_RANGE_M } from '../physics/units.ts'
 import { applyRates, orthonormal, rightOf, sasDirection, slewToward, type Attitude, type SasMode } from './attitude.ts'
 import { settings, type Settings, type Snapshot } from './store.ts'
+import {
+  altitudeOf, bodyStates, closingSpeed, planetVelocityAt, soiRadius, surfacePoint, type BodyId, type BodyState,
+} from './bodies.ts'
 
 const DEG = Math.PI / 180
 const AXIS_EL = 22 * DEG
@@ -84,6 +87,12 @@ export class Simulation {
   private johnHistP: Vec3[] = [johnCameraPos(14, false), johnCameraPos(14, false)]
   private arriveR = 14
   band: { rin: number; rout: number } | null = { rin: 6, rout: 24 }
+  targetId: BodyId = 'mary'
+  landed = false
+  legs = 0
+  legsWanted = false
+  warpClamp = 1
+  private bodies: BodyState[] = []
 
   path: Path | null = null
   Tdrop = 0
@@ -151,7 +160,138 @@ export class Simulation {
     this.pulses = []
     this.lapse = 0
     this.lastSeenIdx = 0
+    this.targetId = 'mary'
+    this.landed = false
+    this.legs = 0
+    this.legsWanted = false
+    this.warpClamp = 1
+    this.bodies = bodyStates(0, s.massSun)
     if (s.experiment === 'clocks') this.schedulePulses()
+  }
+
+  setTarget(id: BodyId) {
+    this.targetId = id
+  }
+
+  setLegs(on: boolean) {
+    this.legsWanted = on
+  }
+
+  bodyList() {
+    return this.bodies
+  }
+
+  targetBody(): BodyState | null {
+    return this.bodies.find((b) => b.spec.id === this.targetId) ?? null
+  }
+
+  targetWorld(): Vec3 {
+    const body = this.targetBody()
+    return body ? body.pos : this.maryWorld()
+  }
+
+  targetVelocity(): Vec3 {
+    const body = this.targetBody()
+    if (body) return body.vel
+    const vj: Vec3 = this.canPilot ? [this.ship.u[1], this.ship.u[2], this.ship.u[3]] : [0, 0, 0]
+    return this.formation && !this.path ? vj : [0, 0, 0]
+  }
+
+  nearestPlanet() {
+    let best: BodyState | null = null
+    let bestAlt = Infinity
+    for (const body of this.bodies) {
+      if (body.spec.kind !== 'planet') continue
+      const alt = altitudeOf(this.johnPos, body, this.T)
+      if (alt < bestAlt) {
+        bestAlt = alt
+        best = body
+      }
+    }
+    return best ? { body: best, alt: bestAlt } : null
+  }
+
+  surfaceReadout() {
+    const near = this.nearestPlanet()
+    if (!near || near.alt > soiRadius(near.body)) return null
+    const massSun = settings.get().massSun
+    const meters = metersPerM(massSun)
+    const rel = add(this.johnPos, near.body.pos, -1)
+    const up = norm(rel)
+    const vShip: Vec3 = [this.ship.u[1] / this.ship.u[0], this.ship.u[2] / this.ship.u[0], this.ship.u[3] / this.ship.u[0]]
+    const vRel = add(vShip, planetVelocityAt(near.body, this.johnPos), -1)
+    const vertical = dot(vRel, up)
+    const horizontal = len(add(vRel, up, -vertical))
+    const r = Math.max(len(rel), near.body.radius)
+    const g = near.body.spec.surfaceG * (near.body.radius * near.body.radius) / (r * r)
+    const grav = Math.sqrt(Math.max(fOf(Math.max(this.john.r, this.rh * 1.001), this.geo), 1e-6))
+    return {
+      name: near.body.spec.name,
+      aglM: near.alt * meters,
+      verticalMs: vertical * C,
+      horizontalMs: horizontal * C,
+      g,
+      clock: grav,
+      landed: this.landed,
+      legs: this.legs,
+      surface: near.alt < near.body.radius * 0.35,
+    }
+  }
+
+  /** Put the ship just above the selected planet, matched to the local surface velocity. */
+  placeAboveSurface(aglM = 40) {
+    const body = this.targetBody()
+    if (!body || body.spec.kind !== 'planet' || !this.canPilot) return
+    const rel = add(this.johnPos, body.pos, -1)
+    const dir = len(rel) > 1e-8 ? norm(rel) : norm(body.pos)
+    const ground = surfacePoint(body, dir, this.T)
+    const pos = add(ground, dir, Math.max(aglM, 1) / metersPerM(settings.get().massSun))
+    const vel = planetVelocityAt(body, pos)
+    this.ship = { t: this.T, pos, u: normalizeTimelike([1, vel[0], vel[1], vel[2]], pos, 1, this.geo.a ?? 0), tau: this.ship.tau }
+    this.johnPos = pos
+    this.landed = false
+    this.rJ = ksRadius(pos, this.geo.a ?? 0)
+    this.john = { ...this.john, r: this.rJ }
+  }
+
+  quickApproach() {
+    const body = this.targetBody()
+    if (!body || !this.canPilot) return
+    const spin = this.geo.a ?? 0
+    if (body.spec.kind === 'planet') {
+      // Near side, between the planet and Sgr A*, so the disk and the Milky Way are above the local horizon.
+      const outward = norm(scale(body.pos, -1))
+      const agl = 18000 / metersPerM(settings.get().massSun)
+      const alt = body.radius + body.relief * 1.08 + agl
+      const pos = add(body.pos, outward, alt)
+      const radial = norm(add(pos, body.pos, -1))
+      let tangent = cross(radial, Math.abs(radial[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0])
+      tangent = norm(tangent)
+      const mu = body.spec.surfaceG * body.radius * body.radius / Math.max(accelPerM(settings.get().massSun), 1e-6)
+      const speed = Math.sqrt(Math.max(mu / Math.max(body.radius + alt, 1e-8), 0))
+      const vel = add(body.vel, tangent, Math.min(speed, 0.2))
+      this.ship = { t: this.T, pos, u: normalizeTimelike([1, vel[0], vel[1], vel[2]], pos, 1, spin), tau: this.ship.tau }
+      this.johnPos = pos
+      this.attitude = orthonormal(tangent, radial)
+      this.nose = this.attitude.forward
+      this.landed = false
+      this.hoverOff()
+    } else {
+      const away = norm(add(this.johnPos, body.pos, -1))
+      const pos = add(body.pos, len(away) > 0 ? away : [1, 0, 0], body.radius * 4)
+      this.ship = hoverShip(pos, this.T, this.ship.tau, 1, spin)
+      this.johnPos = pos
+      this.attitude = orthonormal(norm(add(body.pos, pos, -1)), [0, 1, 0])
+      this.landed = false
+    }
+    this.rJ = ksRadius(this.johnPos, spin)
+    this.john = { ...this.john, r: this.rJ, T: this.T }
+    this.sas = 'free'
+    this.epoch++
+  }
+
+  private hoverOff() {
+    settings.set({ hoverAssist: false })
   }
 
   get maryPresent() {
@@ -213,16 +353,20 @@ export class Simulation {
   }
 
   targetReadout() {
-    const rel = add(this.maryWorld(), this.johnPos, -1)
+    const target = this.targetWorld()
+    const rel = add(target, this.johnPos, -1)
     const range = Math.max(len(rel), 1e-12)
-    const vj: Vec3 = this.canPilot ? [this.ship.u[1], this.ship.u[2], this.ship.u[3]] : [0, 0, 0]
-    const vm: Vec3 = this.formation && !this.path ? vj : [0, 0, 0]
-    const closing = -dot(rel, add(vm, vj, -1)) / range
+    const vj: Vec3 = this.canPilot ? [this.ship.u[1] / this.ship.u[0], this.ship.u[2] / this.ship.u[0], this.ship.u[3] / this.ship.u[0]] : [0, 0, 0]
+    const closing = closingSpeed(rel, this.targetVelocity(), vj)
     const meters = range * metersPerM(settings.get().massSun)
     const rs = 2 * metersPerM(settings.get().massSun)
-    const maryRate = Math.sqrt(Math.max(fOf(Math.max(len(this.maryWorld()), 0.05), this.geo), 1e-6))
+    const body = this.targetBody()
+    const targetRate = body
+      ? Math.sqrt(Math.max(fOf(Math.max(len(body.pos), 0.05), this.geo), 1e-6))
+      : Math.sqrt(Math.max(fOf(Math.max(len(this.maryWorld()), 0.05), this.geo), 1e-6))
     const johnRate = this.canPilot ? 1 / Math.max(this.ship.u[0], 0.2) : Math.sqrt(Math.max(fOf(this.rJ, this.geo), 1e-6))
-    return { meters, rs, closing, clock: maryRate / Math.max(johnRate, 1e-4) }
+    const speed = body ? len(body.vel) : 0
+    return { meters, rs, closing, clock: targetRate / Math.max(johnRate, 1e-4), name: body?.spec.name ?? 'Mary', speed }
   }
 
   maryWorld(T = this.T): Vec3 {
@@ -363,10 +507,14 @@ export class Simulation {
       this.lapse = Math.min(this.lapse + dtReal / LAPSE_SECONDS, 1.05)
       return
     }
-    const dT = s.realtime ? (dtReal * s.rate) / secondsPerM(s.massSun) : dtReal * s.rate
+    let dT = s.realtime ? (dtReal * s.rate) / secondsPerM(s.massSun) : dtReal * s.rate
+    this.bodies = bodyStates(this.T, s.massSun)
+    dT *= this.warpFactor(dT)
     const Tprev = this.T
     this.T += dT
+    this.bodies = bodyStates(this.T, s.massSun)
     this.stepJohn(dT, s)
+    this.settleLanding(s)
 
     if (this.armed && this.path) {
       const rf = this.fireRadius(s)
@@ -405,6 +553,18 @@ export class Simulation {
     const targetT = this.T
     let guard = 0
     while (this.ship.t < targetT - 1e-9 && ksRadius(this.ship.pos, spin) > 0.04 && guard++ < 4000) {
+      if (this.landed && this.mainBurn < 0.05 && this.thrustCmd <= 0) {
+        this.pinToSurface(targetT - this.ship.t)
+        break
+      }
+      if (this.landed && (this.mainBurn > 0.05 || this.thrustCmd > 0)) {
+        const near = this.nearestPlanet()
+        if (near) {
+          const up = norm(add(this.ship.pos, near.body.pos, -1))
+          this.attitude = orthonormal(up, this.attitude.forward)
+        }
+        this.landed = false
+      } else if (this.mainBurn > 0.05 || this.thrustCmd > 0) this.landed = false
       this.stepAttitude(dtauSafe(this.ship, targetT))
       const accel = this.commandedAccel(s)
       const mag = len(accel)
@@ -414,13 +574,34 @@ export class Simulation {
       this.johnJet = mag > 1e-4 ? Math.min(1, mag / MAX_THRUST) : 0
       if (this.thrustCmd !== 0 || this.brakeCmd > 0 || len(this.strafe) > 0) this.johnJet = Math.max(this.johnJet, 0.55)
       const remainT = targetT - this.ship.t
-      const rate = Math.max(this.ship.u[0], 0.05)
-      const r = ksRadius(this.ship.pos, spin)
-      const dtau = Math.min(0.02, remainT / rate, 0.08 * Math.max(r, 0.2))
-      this.ship = stepShip3(this.ship, accel, dtau, 1, spin)
+      const near = this.nearestPlanet()
+      const inWell = !!near && near.alt <= soiRadius(near.body)
+      if (inWell && near) {
+        // Carry the ship with the planet, then add only local gravity and thrust.
+        const dT = Math.min(remainT, 0.002)
+        const mass = s.massSun
+        const before = bodyStates(this.ship.t, mass).find((b) => b.spec.id === near.body.spec.id) ?? near.body
+        const after = bodyStates(this.ship.t + dT, mass).find((b) => b.spec.id === near.body.spec.id) ?? near.body
+        const u = this.ship.u
+        const vShip: Vec3 = [u[1] / u[0], u[2] / u[0], u[3] / u[0]]
+        const vRel = add(vShip, planetVelocityAt(before, this.ship.pos), -1)
+        const vRel2 = add(vRel, accel, dT)
+        const rel = add(add(this.ship.pos, before.pos, -1), vRel2, dT)
+        const pos = add(after.pos, rel)
+        const v = add(planetVelocityAt(after, pos), vRel2)
+        const next = normalizeTimelike([1, v[0], v[1], v[2]], pos, 1, spin)
+        this.ship = { t: this.ship.t + dT, pos, u: next, tau: this.ship.tau + dT / Math.max(next[0], 0.2) }
+        this.johnPos = pos
+      } else {
+        const rate = Math.max(this.ship.u[0], 0.05)
+        const r = ksRadius(this.ship.pos, spin)
+        const dtau = Math.min(0.02, remainT / rate, 0.08 * Math.max(r, 0.2))
+        this.ship = stepShip3(this.ship, accel, dtau, 1, spin)
+      }
       if (inErgosphere(this.ship.pos, 1, spin)) this.forceCorotation()
     }
     if (this.ship.t < targetT) this.ship = { ...this.ship, t: targetT }
+    this.followSurfaceFrame()
     this.johnPos = this.ship.pos
     if (this.formation && !this.path) {
       this.maryPos = add(this.maryPos, add(this.johnPos, this.lastJohn, -1))
@@ -440,8 +621,8 @@ export class Simulation {
 
   private stepAttitude(dtau: number) {
     const vel: Vec3 = [this.ship.u[1], this.ship.u[2], this.ship.u[3]]
-    const toMary = add(this.maryWorld(), this.ship.pos, -1)
-    const want = sasDirection(this.sas, this.ship.pos, vel, len(toMary) > 1e-8 ? toMary : null)
+    const toTarget = add(this.targetWorld(), this.ship.pos, -1)
+    const want = sasDirection(this.sas, this.ship.pos, vel, len(toTarget) > 1e-8 ? toTarget : null)
     if (want) this.attitude = slewToward(this.attitude, want, 0.9 * Math.max(dtau, 0.01))
     const { pitch, yaw, roll } = this.rcsRot
     if (pitch || yaw || roll) this.attitude = applyRates(this.attitude, pitch * 0.8 * dtau, yaw * 0.8 * dtau, roll * 0.8 * dtau)
@@ -452,11 +633,15 @@ export class Simulation {
     const right = rightOf(this.attitude)
     const body = add(add(scale(right, this.rcsTrans[0]), this.attitude.up, this.rcsTrans[1]), this.attitude.forward, this.rcsTrans[2])
     let accel: Vec3 = [0, 0, 0]
+    const scaleThrust = this.thrustScale()
     const main = Math.max(this.mainBurn, this.thrustCmd > 0 ? 1 : 0)
-    if (main > 0) accel = add(accel, this.attitude.forward, MAX_THRUST * main)
-    if (len(body) > 1e-4) accel = add(accel, norm(body), MAX_THRUST * 0.22)
-    if (this.thrustCmd < 0 || this.brakeCmd > 0) accel = add(accel, this.attitude.forward, -MAX_THRUST * 0.22)
-    if (len(accel) > 1e-5) return accel
+    if (main > 0) accel = add(accel, this.attitude.forward, MAX_THRUST * main * scaleThrust)
+    if (len(body) > 1e-4) accel = add(accel, norm(body), MAX_THRUST * 0.22 * scaleThrust)
+    if (this.thrustCmd < 0 || this.brakeCmd > 0) accel = add(accel, this.attitude.forward, -MAX_THRUST * 0.22 * scaleThrust)
+    const planetG = this.planetAccel()
+    // Local landing thrust is far below the interplanetary 1e-5 cutoff, so any commanded burn still counts.
+    if (len(accel) > 0) return add(accel, planetG)
+    if (this.landed) return [0, 0, 0]
     const spin = this.geo.a ?? 0
     const pos = this.ship.pos
     const rhat = norm(pos)
@@ -465,7 +650,9 @@ export class Simulation {
     const ergo = inErgosphere(pos, 1, spin)
     const need = hoverAccel(Math.max(r, this.rh * 1.01), this.geo)
     const speed = localSpeed(this.ship.u, pos, 1, spin).v
-    if (s.hoverAssist && !ergo && r > this.rh * 1.002 && isFinite(need) && need <= MAX_THRUST && speed < 0.08) {
+    const near = this.nearestPlanet()
+    const inWell = !!near && near.alt < soiRadius(near.body)
+    if (s.hoverAssist && !inWell && !ergo && r > this.rh * 1.002 && isFinite(need) && need <= MAX_THRUST && speed < 0.08) {
       return scale(rhat, Math.min(MAX_THRUST, need))
     }
     if (ergo) {
@@ -474,9 +661,126 @@ export class Simulation {
       const want: Vec3 = [-omega * pos[2], 0, omega * pos[0]]
       const have: Vec3 = [this.ship.u[1] / Math.max(this.ship.u[0], 0.2), this.ship.u[2] / Math.max(this.ship.u[0], 0.2), this.ship.u[3] / Math.max(this.ship.u[0], 0.2)]
       const err = add(want, have, -1)
-      if (len(err) > 0.01) return scale(norm(err), Math.min(MAX_THRUST, 1.4 * len(err)))
+      if (len(err) > 0.01) return add(scale(norm(err), Math.min(MAX_THRUST, 1.4 * len(err))), planetG)
     }
-    return [0, 0, 0]
+    return planetG
+  }
+
+  private planetAccel(): Vec3 {
+    const near = this.nearestPlanet()
+    if (!near || this.landed) return [0, 0, 0]
+    const soi = soiRadius(near.body)
+    if (near.alt > soi) return [0, 0, 0]
+    const rel = add(this.ship.pos, near.body.pos, -1)
+    const r = Math.max(len(rel), near.body.radius * 0.5)
+    const gGeom = near.body.spec.surfaceG / Math.max(accelPerM(settings.get().massSun), 1e-9)
+    const mag = gGeom * (near.body.radius * near.body.radius) / (r * r)
+    const blend = 1 - Math.max(0, Math.min(1, near.alt / soi))
+    return scale(norm(rel), -mag * blend * blend)
+  }
+
+  private warpFactor(dT: number) {
+    const near = this.nearestPlanet()
+    let factor = 1
+    if (this.john.r < this.rh * 2.4) factor = Math.min(factor, 0.08)
+    if (near) {
+      const aglM = near.alt * metersPerM(settings.get().massSun)
+      if (aglM < 250_000) factor = Math.min(factor, 0.2)
+      if (aglM < 20_000) factor = Math.min(factor, 0.04)
+      if (aglM < 2_000) factor = Math.min(factor, 0.01)
+    }
+    this.warpClamp = factor
+    if (dT * factor > 0.35) factor = Math.min(factor, 0.35 / Math.max(dT, 1e-6))
+    return factor
+  }
+
+  private pinToSurface(dT: number) {
+    const near = this.nearestPlanet()
+    if (!near) {
+      this.landed = false
+      return
+    }
+    const rel = add(this.ship.pos, near.body.pos, -1)
+    const dir = norm(rel)
+    const contact = this.shipHalf() * (1.02 + 0.55 * this.legs)
+    const pos = add(surfacePoint(near.body, dir, this.T), dir, contact)
+    const vel = planetVelocityAt(near.body, pos)
+    const u = normalizeTimelike([1, vel[0], vel[1], vel[2]], pos, 1, this.geo.a ?? 0)
+    this.ship = { t: this.ship.t + dT, pos, u, tau: this.ship.tau + dT / Math.max(u[0], 0.2) }
+    this.johnPos = pos
+    this.attitude = orthonormal(this.attitude.forward, dir)
+  }
+
+  /** Near a planet, keep the craft flyable: full interplanetary thrust would jump to relativistic speed. */
+  private thrustScale() {
+    const near = this.nearestPlanet()
+    if (!near) return 1
+    const soi = soiRadius(near.body)
+    if (near.alt > soi) return 1
+    const local = 36 / Math.max(accelPerM(settings.get().massSun), 1e-9)
+    const surface = Math.min(1, local / MAX_THRUST)
+    const t = Math.max(0, Math.min(1, near.alt / soi))
+    return surface + (1 - surface) * t * t
+  }
+
+  /** Bleed sideways speed toward the rotating ground so a near-surface craft shares the planet frame. */
+  private followSurfaceFrame() {
+    if (this.landed || this.mainBurn > 0.12) return
+    const near = this.nearestPlanet()
+    if (!near) return
+    const aglM = near.alt * metersPerM(settings.get().massSun)
+    if (aglM > 1800) return
+    const rel = add(this.ship.pos, near.body.pos, -1)
+    const up = norm(rel)
+    const u0 = Math.max(this.ship.u[0], 0.2)
+    const vShip: Vec3 = [this.ship.u[1] / u0, this.ship.u[2] / u0, this.ship.u[3] / u0]
+    const vPlanet = planetVelocityAt(near.body, this.ship.pos)
+    const vRel = add(vShip, vPlanet, -1)
+    const vertical = dot(vRel, up)
+    const horiz = add(vRel, up, -vertical)
+    const blend = Math.min(0.35, 0.08 + (1 - aglM / 1800) * 0.22)
+    const vNew = add(vShip, horiz, -blend)
+    const u = normalizeTimelike([1, vNew[0], vNew[1], vNew[2]], this.ship.pos, 1, this.geo.a ?? 0)
+    this.ship = { ...this.ship, u }
+  }
+
+  private settleLanding(s: Settings) {
+    if (!this.canPilot || s.hawkingLapse) return
+    const near = this.nearestPlanet()
+    if (!near) return
+    const aglM = near.alt * metersPerM(s.massSun)
+    const wantLegs = this.legsWanted || aglM < 500
+    this.legs += ((wantLegs ? 1 : 0) - this.legs) * 0.18
+    if (this.landed) return
+    const contact = this.shipHalf() * (1.02 + 0.55 * this.legs)
+    if (near.alt > contact * 1.8) return
+    const rel = add(this.johnPos, near.body.pos, -1)
+    const up = norm(rel)
+    const vShip: Vec3 = [this.ship.u[1] / this.ship.u[0], this.ship.u[2] / this.ship.u[0], this.ship.u[3] / this.ship.u[0]]
+    const vRel = add(vShip, planetVelocityAt(near.body, this.johnPos), -1)
+    const vertical = dot(vRel, up)
+    const horizontal = len(add(vRel, up, -vertical))
+    const gentle = vertical * C > -25 && horizontal * C < 80
+    if (near.alt <= contact * 1.15 && gentle && this.mainBurn < 0.2) {
+      this.landed = true
+      this.legsWanted = true
+      const up = norm(add(this.johnPos, near.body.pos, -1))
+      const toHole = norm(scale(this.johnPos, -1))
+      const tangent = add(toHole, up, -dot(toHole, up))
+      if (len(tangent) > 1e-6) this.attitude = orthonormal(norm(tangent), up)
+      this.pinToSurface(0)
+    } else if (near.alt < contact) {
+      const pos = add(surfacePoint(near.body, up, this.T), up, contact)
+      const u0 = Math.max(this.ship.u[0], 0.2)
+      const vShip: Vec3 = [this.ship.u[1] / u0, this.ship.u[2] / u0, this.ship.u[3] / u0]
+      const vPlanet = planetVelocityAt(near.body, pos)
+      const vRel = add(vShip, vPlanet, -1)
+      const inward = Math.min(0, dot(vRel, up))
+      const v = add(vShip, up, -inward)
+      const u = normalizeTimelike([1, v[0], v[1], v[2]], pos, 1, this.geo.a ?? 0)
+      this.ship = { ...this.ship, pos, u }
+      this.johnPos = pos
+    }
   }
 
   private forceCorotation() {
@@ -756,6 +1060,7 @@ export class Simulation {
     let status: Snapshot['john']['status'] = 'hovering'
     if (this.john.r <= 0.05) status = 'singularity'
     else if (inside) status = 'inside'
+    else if (this.landed) status = 'landed'
     else if (this.thrustCmd !== 0 || this.brakeCmd > 0 || len(this.strafe) > 0) status = 'thrusting'
     else if (speed > 0.02 || !s.hoverAssist) status = 'falling'
     return {

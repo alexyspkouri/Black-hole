@@ -68,6 +68,12 @@ uniform vec4 uTetT, uTetR, uTetU, uTetF;
 uniform float uTrueScale, uShipHalf, uDrawJohn, uDrawMary, uMainBurn;
 uniform vec3 uRcs;
 uniform vec3 uJohnRel, uMaryRel, uJohnFwd, uJohnUp, uMaryFwd, uMaryUp;
+uniform int uBodyCount;
+uniform vec3 uBodyRel[5];
+uniform vec4 uBodyRad[5]; // radius, relief, seed, ice
+uniform vec3 uBodyCol[5];
+uniform vec4 uBodyVel[5]; // velocity xyz, spin angle
+uniform float uLegs, uDust;
 
 vec3 hash3(uvec3 v) {
   v = v * 1664525u + 1013904223u;
@@ -322,6 +328,42 @@ float capsule(vec3 q, float a, float b, float r) {
 }
 float torus(vec3 q, float R, float r) { return length(vec2(length(q.yz) - R, q.x)) - r; }
 // Local frame: x = radial (outward), unit bounding sphere.
+float bodyHash(vec3 cell, float seed) {
+  uint n = uint(int(cell.x)) * 374761393u ^ uint(int(cell.y)) * 668265263u ^ uint(int(cell.z)) * 1274126177u ^ uint(int(seed)) * 1103515245u;
+  n = (n ^ (n >> 13)) * 1274126177u;
+  n = n ^ (n >> 16);
+  return float(n) / 4294967296.0;
+}
+float bodyNoise(vec3 p, float seed) {
+  vec3 i = floor(p), f = fract(p);
+  f = f * f * (3.0 - 2.0 * f);
+  float n000 = bodyHash(i, seed), n100 = bodyHash(i + vec3(1, 0, 0), seed);
+  float n010 = bodyHash(i + vec3(0, 1, 0), seed), n110 = bodyHash(i + vec3(1, 1, 0), seed);
+  float n001 = bodyHash(i + vec3(0, 0, 1), seed), n101 = bodyHash(i + vec3(1, 0, 1), seed);
+  float n011 = bodyHash(i + vec3(0, 1, 1), seed), n111 = bodyHash(i + vec3(1, 1, 1), seed);
+  float nx00 = mix(n000, n100, f.x), nx10 = mix(n010, n110, f.x);
+  float nx01 = mix(n001, n101, f.x), nx11 = mix(n011, n111, f.x);
+  return mix(mix(nx00, nx10, f.y), mix(nx01, nx11, f.y), f.z);
+}
+float terrain(vec3 dir, float seed, float ice) {
+  float amp = 1.0, freq = 3.2, sum = 0.0, normSum = 0.0;
+  for (int i = 0; i < 5; i++) {
+    sum += (bodyNoise(dir * freq, seed + float(i) * 3.0) * 2.0 - 1.0) * amp;
+    normSum += amp;
+    amp *= 0.5;
+    freq *= 2.05;
+  }
+  float ridge = abs(bodyNoise(dir * 7.5, seed + 21.0) * 2.0 - 1.0);
+  vec3 craterCell = dir * (ice > 0.5 ? 9.0 : 6.5);
+  vec3 cell = floor(craterCell);
+  float crater = bodyHash(cell, seed + 40.0);
+  vec3 local = craterCell - cell - 0.5;
+  float d = length(local);
+  float bowl = crater > 0.72 ? -max(0.0, 0.34 - d) * 1.6 + max(0.0, 0.08 - abs(d - 0.34)) * 2.2 : 0.0;
+  float grit = (bodyNoise(dir * 48.0, seed + 63.0) * 2.0 - 1.0) * 0.012
+    + (bodyNoise(dir * 140.0, seed + 79.0) * 2.0 - 1.0) * 0.005;
+  return 0.62 * (sum / normSum) + 0.28 * (ridge - 0.45) + bowl + grit;
+}
 float starshipSdf(vec3 q) {
   // Local frame: +z nose, units of half-length. ~50 m craft.
   float body = length(vec2(q.x, q.y)) - 0.16;
@@ -331,7 +373,21 @@ float starshipSdf(vec3 q) {
   float skirt = max(length(q.xy) - 0.20, abs(q.z + 0.78) - 0.10);
   float flapF = max(abs(q.y) - 0.03, max(abs(q.x) - 0.34, abs(q.z - 0.42) - 0.10));
   float flapA = max(abs(q.y) - 0.035, max(abs(q.x) - 0.40, abs(q.z + 0.48) - 0.12));
-  return min(min(body, nose), min(skirt, min(flapF, flapA)));
+  float hull = min(min(body, nose), min(skirt, min(flapF, flapA)));
+  if (uLegs < 0.02) return hull;
+  float drop = 0.22 * uLegs;
+  float legs = 1e3;
+  for (int i = 0; i < 4; i++) {
+    float sx = (i == 0 || i == 3) ? -1.0 : 1.0;
+    float sz = (i < 2) ? -1.0 : 1.0;
+    vec3 a = vec3(sx * 0.16, -0.12, sz * 0.42);
+    vec3 b = vec3(sx * 0.28, -0.12 - drop, sz * 0.55);
+    vec3 pa = q - a, ba = b - a;
+    float h = clamp(dot(pa, ba) / max(dot(ba, ba), 1e-5), 0.0, 1.0);
+    legs = min(legs, length(pa - ba * h) - 0.025);
+    legs = min(legs, length(q - b) - 0.045);
+  }
+  return min(hull, legs);
 }
 vec3 starshipShade(vec3 q, vec3 rd, float accentSel) {
   vec2 e = vec2(0.012, -0.012);
@@ -789,6 +845,98 @@ void main() {
     float g2 = hitG * hitG;
     col += tr * c * tint * min(g2 * g2, 40.0) * 1.3;
   }
+  if (uBodyCount > 0) {
+    vec3 rd = n;
+    float best = 1e9;
+    vec3 bodyCol = vec3(0);
+    bool bodyHit = false;
+    for (int i = 0; i < 5; i++) {
+      if (i >= uBodyCount) break;
+      vec3 rel = uBodyRel[i];
+      float rad = uBodyRad[i].x;
+      float ice = uBodyRad[i].w;
+      float seed = uBodyRad[i].z;
+      float b = dot(rd, rel);
+      float c = dot(rel, rel) - rad * rad * 1.08;
+      float disc = b * b - c;
+      float tFar = b + sqrt(max(disc, 0.0));
+      if (disc < 0.0 || tFar < 0.0) continue;
+      float t = max(b - sqrt(disc), 0.0);
+      if (t > best) continue;
+      if (uBodyVel[i].w < -0.5) {
+        // Stars store spin slot as -1. Emissive photosphere with a soft corona.
+        vec3 hit = rd * t;
+        vec3 nrm = normalize(hit - rel);
+        float limb = pow(max(dot(nrm, -rd), 0.0), 0.45);
+        vec3 emit = uBodyCol[i] * (1.8 + 2.6 * limb);
+        float g = 1.0 + 1.6 * dot(normalize(uBodyVel[i].xyz + vec3(1e-5)), -rd) * length(uBodyVel[i].xyz);
+        float shift = clamp(g, 0.55, 3.2);
+        bodyCol = emit * shift;
+        bodyCol *= mix(vec3(1.15, 0.72, 0.55), vec3(0.75, 0.9, 1.2), smoothstep(0.7, 1.6, shift));
+        bodyCol += uBodyCol[i] * 0.45;
+        best = t;
+        bodyHit = true;
+      } else {
+        float relief = uBodyRad[i].y;
+        float t1 = b + sqrt(disc);
+        float stepT = max((t1 - t) / 28.0, rad * 0.002);
+        float tt = max(t, 0.0);
+        bool hit = false;
+        for (int k = 0; k < 36; k++) {
+          vec3 p = rd * tt;
+          vec3 local = p - rel;
+          float dist = length(local);
+          vec3 dir = local / max(dist, 1e-8);
+          float ang = uBodyVel[i].w;
+          vec3 spun = vec3(cos(ang) * dir.x + sin(ang) * dir.z, dir.y, -sin(ang) * dir.x + cos(ang) * dir.z);
+          float h = terrain(spun, seed, ice) * relief;
+          if (dist < rad + h) { hit = true; break; }
+          tt += max(stepT, (dist - rad - relief) * 0.65);
+          if (tt > t1) break;
+        }
+        if (!hit) continue;
+        vec3 p = rd * tt;
+        vec3 local = p - rel;
+        vec3 dir = normalize(local);
+        float ang = uBodyVel[i].w;
+        vec3 spun = vec3(cos(ang) * dir.x + sin(ang) * dir.z, dir.y, -sin(ang) * dir.x + cos(ang) * dir.z);
+        float e = 0.012;
+        float hx = terrain(normalize(spun + vec3(e, 0, 0)), seed, ice) - terrain(normalize(spun - vec3(e, 0, 0)), seed, ice);
+        float hy = terrain(normalize(spun + vec3(0, e, 0)), seed, ice) - terrain(normalize(spun - vec3(0, e, 0)), seed, ice);
+        float hz = terrain(normalize(spun + vec3(0, 0, e)), seed, ice) - terrain(normalize(spun - vec3(0, 0, e)), seed, ice);
+        vec3 nrm = normalize(dir + vec3(hx, hy, hz) * 2.4);
+        vec3 light = normalize(-(uCamPos + rd * tt));
+        float key = max(dot(nrm, light), 0.0);
+        float hemi = 0.5 + 0.5 * dot(nrm, dir);
+        vec3 base = uBodyCol[i] * (0.16 + 0.74 * key + 0.18 * hemi);
+        float h = terrain(spun, seed, ice);
+        if (ice > 0.5) base = mix(base, vec3(0.86, 0.93, 0.98), smoothstep(-0.2, 0.55, h));
+        else base = mix(base * vec3(0.7, 0.55, 0.45), base, smoothstep(-0.35, 0.4, h));
+        float rim = pow(1.0 - max(dot(nrm, -rd), 0.0), 3.0);
+        base += uBodyCol[i] * rim * 0.35;
+        bodyCol = base;
+        best = tt;
+        bodyHit = true;
+      }
+    }
+    if (bodyHit) {
+      col = bodyCol;
+      tr = 0.0;
+    }
+    for (int i = 0; i < 5; i++) {
+      if (i >= uBodyCount) break;
+      if (uBodyVel[i].w >= -0.5) continue;
+      vec3 rel = uBodyRel[i];
+      float rad = uBodyRad[i].x;
+      float along = dot(rd, rel);
+      if (along < 0.0) continue;
+      float miss = length(rel - rd * along);
+      float corona = rad * 3.4;
+      if (miss < rad * 0.98 || miss > corona) continue;
+      float glow = pow(1.0 - miss / corona, 2.2);
+      col += uBodyCol[i] * glow * 1.8;
+    }
+  }
   if (uTrueScale > 0.5) {
     vec3 rd = n;
     for (int s = 0; s < 2; s++) {
@@ -821,6 +969,16 @@ void main() {
           col += vec3(1.0, 0.62, 0.28) * plume * (0.8 * uMainBurn + 0.45 * length(uRcs));
         }
       }
+    }
+  }
+  if (uDust > 0.02) {
+    // Keep the plume under the hull. The cockpit camera sits on the ship, so a plume centred on the camera would wash out the whole sky.
+    vec3 dustPos = uJohnRel - uJohnUp * uShipHalf * 1.15;
+    float along = dot(dustPos, n);
+    if (along > 0.0) {
+      vec3 miss = dustPos - n * along;
+      float plume = exp(-dot(miss, miss) / max(uShipHalf * uShipHalf * 1.6, 1e-20));
+      col += vec3(0.55, 0.42, 0.28) * plume * uDust * 0.55;
     }
   }
   outColor = vec4(min(max(col * uGain, vec3(0)), vec3(400.0)), 1.0);

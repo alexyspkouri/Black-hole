@@ -121,7 +121,7 @@ export interface Snapshot {
     gForce: number
     canHover: boolean
     inside: boolean
-    status: 'hovering' | 'thrusting' | 'falling' | 'inside' | 'singularity'
+    status: 'hovering' | 'thrusting' | 'falling' | 'inside' | 'singularity' | 'landed'
     speed: number
     omega: number
     ergo: boolean

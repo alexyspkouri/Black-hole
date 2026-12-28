@@ -273,6 +273,8 @@ function ThrustPad() {
       <div className="thrustRead">
         <span>Main burns along the nose. RCS translates and rotates. SAS holds a navball marker.</span>
         <span>r = {snap.john.r.toFixed(2)} M · v = {fmt(snap.john.speed, 2)} c</span>
+        {lab.sim.warpClamp < 0.999 && <span>Time warp clamped to {fmt(lab.sim.warpClamp * 100, 2)}%</span>}
+        {snap.john.status === 'landed' && <span>LANDED</span>}
         <span>{fmt(snap.john.gForce, 3)} g · {snap.john.orbit}</span>
         <span>ω = {fmt(snap.john.omega, 3)} /M</span>
         {snap.john.inside && <span className="warn">Inside r₊: max thrust cannot stop the fall</span>}
