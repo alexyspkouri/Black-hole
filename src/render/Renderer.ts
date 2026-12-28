@@ -1,7 +1,7 @@
 import {
   AdditiveBlending, BufferAttribute, BufferGeometry, Camera, ClampToEdgeWrapping, DataTexture, FloatType, GLSL3, HalfFloatType, LinearFilter,
-  Matrix3, Mesh, NearestFilter, NoBlending, RawShaderMaterial, RedFormat, RepeatWrapping, RGBAFormat, Scene,
-  UnsignedByteType, Vector2, Vector3, Vector4, WebGLRenderer, WebGLRenderTarget, type IUniform,
+  LinearMipmapLinearFilter, Matrix3, Mesh, NearestFilter, NoBlending, RawShaderMaterial, RedFormat, RepeatWrapping, RGBAFormat, Scene,
+  SRGBColorSpace, Texture, TextureLoader, UnsignedByteType, Vector2, Vector3, Vector4, WebGLRenderer, WebGLRenderTarget, type IUniform,
 } from 'three'
 import bhFrag from './shaders/blackhole.frag.glsl?raw'
 import { accumFrag, compositeFrag, downFrag, fullscreenVert, noiseBakeFrag, upFrag } from './shaders/post.ts'
@@ -128,6 +128,7 @@ export class LabRenderer {
       uView: { value: new Vector4() }, uCamPos: { value: new Vector3() }, uCamBasis: { value: new Matrix3() }, uTanFov: { value: 1 },
       uObs: { value: new Vector2() }, uM: { value: 1 }, uLam: { value: 0 }, uRh: { value: 2 }, uT: { value: 0 }, uClock: { value: 0 }, uJitter: { value: new Vector3() }, uGain: { value: 1 },
       uSteps: { value: 300 }, uKappa: { value: 0.06 }, uRSky: { value: 80 }, uWall: { value: 1e9 }, uSkyGain: { value: 1 },
+      uSkyMap: { value: null }, uSkyReady: { value: 0 },
       uDiskOn: { value: 1 }, uRin: { value: 6 }, uRout: { value: 24 }, uDiskTemp: { value: 6500 }, uDiskNorm: { value: 1 }, uDiskGain: { value: 1 },
       uDiskSamples: { value: 5 }, uNoise: { value: this.noise.texture }, uBB: { value: bb },
       uObjCount: { value: 0 }, uObjT: { value: v4s() }, uObjP: { value: v4s() }, uJet: { value: v4s() }, uRows: { value: this.rows },
@@ -158,7 +159,47 @@ export class LabRenderer {
     let peak = 0
     for (let r = 6.01; r < 30; r += 0.01) peak = Math.max(peak, ntFlux(r))
     this.bh.uniforms.uDiskNorm.value = 1 / peak
-    this.scale = this.mobile ? 0.8 : 1
+    this.scale = this.mobile ? Math.min(window.devicePixelRatio || 1, 1.5) : 1
+    const blank = new DataTexture(new Uint8Array([0, 0, 0, 255]), 1, 1, RGBAFormat, UnsignedByteType)
+    blank.needsUpdate = true
+    this.bh.uniforms.uSkyMap.value = blank
+    this.skyBlank = blank
+    this.loadSky()
+  }
+
+  private skyBlank: DataTexture | null = null
+  private skyTex: Texture | null = null
+
+  private bindSky(tex: Texture) {
+    tex.colorSpace = SRGBColorSpace
+    tex.flipY = false
+    tex.wrapS = RepeatWrapping
+    tex.wrapT = ClampToEdgeWrapping
+    tex.minFilter = LinearMipmapLinearFilter
+    tex.magFilter = LinearFilter
+    tex.generateMipmaps = true
+    tex.anisotropy = Math.min(8, this.gl.capabilities.getMaxAnisotropy())
+    tex.needsUpdate = true
+    this.skyTex?.dispose()
+    this.skyTex = tex
+    this.bh.uniforms.uSkyMap.value = tex
+    this.bh.uniforms.uSkyReady.value = 1
+  }
+
+  private loadSky() {
+    const loader = new TextureLoader()
+    const use = (url: string, next?: () => void) => {
+      loader.load(url, (tex) => {
+        this.bindSky(tex)
+        next?.()
+      }, undefined, () => {
+        if (url.endsWith('.webp')) use(url.replace('.webp', '.jpg'), next)
+      })
+    }
+    use('/starmap_2020_4k.webp', () => {
+      if (this.mobile || this.gl.capabilities.maxTextureSize < 8192) return
+      use('/starmap_2020_8k.webp')
+    })
   }
 
   private target(w: number, h: number) {
@@ -186,6 +227,8 @@ export class LabRenderer {
     this.hist.forEach((h) => h.dispose())
     this.mips.forEach((m) => m.dispose())
     this.noise.dispose()
+    this.skyTex?.dispose()
+    this.skyBlank?.dispose()
     this.gl.dispose()
   }
 
@@ -296,11 +339,12 @@ export class LabRenderer {
       return
     }
     const dpr = window.devicePixelRatio || 1
-    if (s.quality === 'high') this.scale = this.mobile ? Math.min(dpr, 1.5) * 0.85 : Math.min(dpr, 1.25)
-    else if (s.quality === 'ultra') this.scale = Math.min(Math.max(dpr, 1.35), 2)
+    const spin = (s.spin ?? 0) > 0.001 && s.lamMilli === 0
+    if (s.quality === 'high') this.scale = this.mobile ? Math.min(dpr, 2) : Math.min(Math.max(dpr, 1.25), 2)
+    else if (s.quality === 'ultra') this.scale = Math.min(Math.max(dpr, 1.5), this.mobile ? 2.5 : 3)
     else {
-      const hi = this.mobile ? Math.min(dpr, 1.2) : 1
-      const lo = this.mobile ? 0.5 : 0.45
+      const hi = Math.min(dpr, this.mobile ? 2 : 1.75) * (spin ? 0.85 : 1)
+      const lo = this.mobile ? Math.min(dpr, 1.25) : 1
       if (dt > 0.25) {
         this.scale = Math.max(lo, this.scale * 0.75)
         return
@@ -376,7 +420,7 @@ export class LabRenderer {
     u.uDiskTemp.value = s.diskTemp
     u.uDiskGain.value = s.spin > 0.001 && s.lamMilli === 0 ? 1.55 : 1.15
     u.uSpin.value = s.lamMilli === 0 ? s.spin : 0
-    if (u.uSpin.value > 0.001) this.scale = Math.min(this.scale, this.mobile ? 0.55 : 0.7)
+    if (u.uSpin.value > 0.001 && s.quality === 'auto') this.scale = Math.min(this.scale, this.mobile ? Math.min(window.devicePixelRatio || 1, 1.35) : 1.15)
     u.uBand.value = s.band === 'infrared' ? 1 : s.band === 'radio' ? 2 : s.band === 'xray' ? 3 : 0
     const tide = tidal(Math.max(sim.maryR(sim.T), 0.08), g.lam, s.massSun).radial
     u.uStretch.value = 1 + Math.max(0, Math.min(2.4, Math.log10(Math.max(tide, 1e-8)) / 5))

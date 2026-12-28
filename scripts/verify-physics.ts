@@ -223,6 +223,13 @@ assert('visible eyes lose a deeply redshifted hull', passbandResponse(observedTe
 assert('radio passband stays open', passbandResponse(20, 'radio') === 1)
 check('Sgr A* 50 m ship is far below one M', shipHalfGeom(4.3e6) * metersPerM(4.3e6), 25, 1e-9)
 assert('Sgr A* ship is sub-kilometre in geometric units', shipHalfGeom(4.3e6) < 1e-7)
+{
+  const { statSync } = await import('node:fs')
+  const sky4 = statSync(new URL('../public/starmap_2020_4k.webp', import.meta.url)).size
+  const sky8 = statSync(new URL('../public/starmap_2020_8k.webp', import.meta.url)).size
+  assert('4K Milky Way map stays within a phone-friendly download', sky4 > 400_000 && sky4 < 3_500_000)
+  assert('8K Milky Way map is present for desktop', sky8 > sky4 && sky8 < 8_000_000)
+}
 
 console.log(failed ? `\n${failed} check(s) FAILED` : '\nAll physics checks passed')
 process.exit(failed ? 1 : 0)

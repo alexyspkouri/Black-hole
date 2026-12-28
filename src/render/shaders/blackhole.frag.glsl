@@ -35,6 +35,8 @@ uniform int uSteps;
 uniform float uKappa;      // base step / r
 uniform float uRSky, uWall;
 uniform float uSkyGain;
+uniform sampler2D uSkyMap;
+uniform float uSkyReady;
 
 uniform float uDiskOn, uRin, uRout, uDiskTemp, uDiskNorm, uDiskGain;
 uniform int uDiskSamples;
@@ -153,11 +155,26 @@ vec3 starLayer(vec3 d, float N, float w, float g, uint seed, float density, floa
   return bbColor(T * g) * I * mag * amp;
 }
 
+vec3 skyMap(vec3 d) {
+  // NASA Deep Star Maps 2020, galactic plate carrée: lon 0 at the centre, longitude increasing left.
+  float lon = atan(d.x, d.z);
+  float lat = asin(clamp(d.y, -1.0, 1.0));
+  vec2 uv = vec2(0.5 - lon / (2.0 * PI), 0.5 - lat / PI);
+  return texture(uSkyMap, uv).rgb;
+}
+
 vec3 sky(vec3 d, float w, float g) {
   float g4raw = g * g * g * g;
   // Soft rolloff keeps headlight beaming visible without turning the sky into a white sheet.
   float g4 = g4raw / (1.0 + g4raw / 36.0);
-  vec3 col = starLayer(d, 26.0, w, g, 1u, 0.3, 4.0);
+  vec3 col;
+  if (uSkyReady > 0.5) {
+    vec3 rest = max(bbColor(6200.0), vec3(0.04));
+    vec3 shift = bbColor(6200.0 * g) / rest;
+    col = skyMap(d) * shift;
+    col = pow(max(col, vec3(0.0)), vec3(0.82)) * 2.4;
+  } else {
+  col = starLayer(d, 26.0, w, g, 1u, 0.3, 4.0);
   col += starLayer(d, 70.0, w, g, 2u, 0.4, 1.1);
   col += starLayer(d, 170.0, w, g, 3u, 0.35, 0.5);
   // Milky Way: tilted band with bulge, star clouds and dust lanes
@@ -193,12 +210,13 @@ vec3 sky(vec3 d, float w, float g) {
   }
   float neb = pow(fbm(d * 2.4 + 9.0), 3.0) * exp(-lat * lat * 8.0);
   col += vec3(0.35, 0.18, 0.55) * neb * 0.22;
+  }
   vec3 tinted = col * g4 * uSkyGain;
   if (uBand > 0.5 && uBand < 1.5) tinted = mix(tinted, tinted.gbr * vec3(1.1, 0.7, 0.25), 0.55);
   if (uBand > 1.5 && uBand < 2.5) tinted = vec3(dot(tinted, vec3(0.4, 0.4, 0.2))) * vec3(1.0, 0.55, 0.18);
   if (uBand > 2.5) tinted *= vec3(0.45, 0.7, 1.2);
-  // Empty space stays dark even when the stars blueshift.
-  return tinted + vec3(0.0016, 0.002, 0.0034);
+  // Empty texels stay black; starlight carries the Doppler shift.
+  return tinted;
 }
 
 // ---------------- accretion disk ----------------

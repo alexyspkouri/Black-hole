@@ -111,7 +111,7 @@ export function App() {
     }
   }, [])
   return (
-    <div className={`app ${open ? 'open' : ''} ${s.cockpit && s.view !== 'free' && !s.hawkingLapse ? 'cockpitOn' : ''}`}>
+    <div className={`app ${open ? 'open' : ''} ${s.cockpit && s.view !== 'free' && !s.hawkingLapse ? 'cockpitOn' : ''} ${s.view === 'free' ? 'freeView' : ''}`}>
       <main>
         <Viewport />
         <header>
@@ -685,7 +685,7 @@ function DisplayTab() {
     <>
       <section className="card">
         <h3>Quality</h3>
-        <Seg<Quality> label="Quality" value={s.quality} onChange={(quality) => settings.set({ quality })} options={[{ v: 'auto', label: 'Auto' }, { v: 'high', label: 'High' }, { v: 'ultra', label: 'Ultra' }]} />
+        <Seg<Quality> label="Quality" value={s.quality} onChange={(quality) => settings.set({ quality })} options={[{ v: 'auto', label: 'Auto' }, { v: 'high', label: 'Sharp' }, { v: 'ultra', label: 'Ultra' }]} />
         {snap && <Row k="Now" v={`${snap.fps.toFixed(0)} fps at ${(snap.scale * 100).toFixed(0)}% resolution`} />}
       </section>
       <section className="card">
@@ -705,7 +705,8 @@ function DisplayTab() {
         <h4>Wavelength</h4>
         <Seg<Passband> label="Telescope" value={s.band} onChange={(band) => settings.set({ band })}
           options={[{ v: 'visible', label: 'Visible' }, { v: 'infrared', label: 'Infrared' }, { v: 'radio', label: 'Radio' }, { v: 'xray', label: 'X-ray' }]} />
-        <p className="note">Mary’s camera adapts its exposure as light is shifted. Drag to look or orbit. Pinch or scroll to zoom. Ships and pulses are drawn far larger than life so you can find them.</p>
+        <p className="note">Mary’s camera adapts its exposure as light is shifted. Drag to look or orbit. Pinch or scroll to zoom. Sharp and Ultra raise the render resolution so the starfield stays crisp on Retina and phone screens.</p>
+        <p className="note">Sky map: NASA/Goddard Space Flight Center Scientific Visualization Studio, Deep Star Maps 2020. Gaia DR2: ESA/Gaia/DPAC.</p>
       </section>
     </>
   )
