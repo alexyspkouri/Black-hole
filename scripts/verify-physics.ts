@@ -1,7 +1,7 @@
 // Numerical checks of the physics core against closed-form GR results. Run: npm test
 import {
   arrivalTimes, dTdTau, dTds, dot, cross, fOf, horizonRadius, imageDirection, integrateNull, integrateRadial, len, lookup,
-  nullSlope, onePlusZJohnToMary, onePlusZMaryToJohn, photonFromObserver, scale, stableDiskBand, traceStep, type Vec3,
+  nullSlope, onePlusZJohnToMary, onePlusZMaryToJohn, photonFromObserver, scale, stableDiskBand, traceStep, unaberrate, type Vec3,
 } from '../src/physics/metric.ts'
 import { PAGE_TIME, hawkingTemperature, MSUN, tetherTension, accelPerM, tidal, evaporationTime, YEAR, interiorFallSeconds, secondsPerM } from '../src/physics/units.ts'
 import { hoverAccel, hoverState, MAX_THRUST, stepFlight } from '../src/physics/thrust.ts'
@@ -140,6 +140,23 @@ assert('outward light inside horizon still moves inward', nullSlope(1.9, 1, g) <
   const e = Math.sqrt(fOf(30, g))
   const d = imageDirection(cam, 0, e, 0, () => tgt, g)
   assert('image direction solver converges and bends light outward', !!d && Math.atan2(d[1], -d[0]) > Math.atan2(11, 36))
+  const flown: Vec3 = [2, 5, 12]
+  const radialGuess = scale([1, 0, 0], len(flown))
+  const d3 = imageDirection(cam, 0, e, 0, () => flown, g)
+  const dAxis = imageDirection(cam, 0, e, 0, () => radialGuess, g)
+  assert('3D marker target is not the old radial-axis position', !!d3 && !!dAxis && len([d3[0] - dAxis[0], d3[1] - dAxis[1], d3[2] - dAxis[2]]) > 0.05)
+  const beta: Vec3 = [0.4, 0.1, -0.2]
+  const nLook = scale([0.2, 0.3, 0.93], 1 / len([0.2, 0.3, 0.93]))
+  const b = Math.sqrt(Math.min(beta[0] ** 2 + beta[1] ** 2 + beta[2] ** 2, 0.96))
+  const bh = scale(beta, 1 / len(beta))
+  const gam = 1 / Math.sqrt(1 - b * b)
+  const nb = nLook[0] * bh[0] + nLook[1] * bh[1] + nLook[2] * bh[2]
+  const aberrated = scale(
+    [nLook[0] + ((gam - 1) * nb + gam * b) * bh[0], nLook[1] + ((gam - 1) * nb + gam * b) * bh[1], nLook[2] + ((gam - 1) * nb + gam * b) * bh[2]],
+    1 / len([nLook[0] + ((gam - 1) * nb + gam * b) * bh[0], nLook[1] + ((gam - 1) * nb + gam * b) * bh[1], nLook[2] + ((gam - 1) * nb + gam * b) * bh[2]]),
+  )
+  const back = unaberrate(aberrated, beta)
+  assert('marker unaberration recovers the screen look direction', len([back[0] - nLook[0], back[1] - nLook[1], back[2] - nLook[2]]) < 1e-6)
 }
 
 // --- SdS / misc ---

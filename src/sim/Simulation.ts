@@ -45,6 +45,8 @@ export interface SimObject {
   before: boolean
   after: boolean
   at: (T: number) => number
+  /** World position at coordinate time T, including 3D flight. */
+  worldAt: (T: number) => Vec3
   /** Changes when the lookup row has to be re-uploaded. */
   key: string
 }
@@ -70,6 +72,7 @@ export class Simulation {
   strafe: Vec3 = [0, 0, 0]
   private johnHistT: number[] = [-1, 0]
   private johnHistR: number[] = [14, 14]
+  private johnHistP: Vec3[] = [johnCameraPos(14, false), johnCameraPos(14, false)]
   private arriveR = 14
   band: { rin: number; rout: number } | null = { rin: 6, rout: 24 }
 
@@ -118,6 +121,7 @@ export class Simulation {
     this.strafe = [0, 0, 0]
     this.johnHistT = [-1, 0]
     this.johnHistR = [this.rJ, this.rJ]
+    this.johnHistP = [this.johnPos, this.johnPos]
     this.arriveR = this.rJ
     this.path = null
     this.missile = null
@@ -411,14 +415,39 @@ export class Simulation {
   private recordJohn() {
     this.johnHistT.push(this.T)
     this.johnHistR.push(this.rJ)
+    this.johnHistP.push(this.johnPos)
     if (this.johnHistT.length > 4000) {
       this.johnHistT.splice(0, 1000)
       this.johnHistR.splice(0, 1000)
+      this.johnHistP.splice(0, 1000)
     }
   }
 
   johnR(T: number) {
     return lookupArr(this.johnHistT, this.johnHistR, T)
+  }
+
+  johnPosAt(T: number): Vec3 {
+    const xs = this.johnHistT
+    const ps = this.johnHistP
+    const n = xs.length
+    if (n === 0) return this.johnPos
+    if (T <= xs[0]) return ps[0]
+    if (T >= xs[n - 1]) return ps[n - 1]
+    let a = 0
+    let b = n - 1
+    while (b - a > 1) {
+      const m = (a + b) >> 1
+      if (xs[m] <= T) a = m
+      else b = m
+    }
+    const d = xs[b] - xs[a]
+    const t = d > 0 ? (T - xs[a]) / d : 1
+    return [
+      ps[a][0] + (ps[b][0] - ps[a][0]) * t,
+      ps[a][1] + (ps[b][1] - ps[a][1]) * t,
+      ps[a][2] + (ps[b][2] - ps[a][2]) * t,
+    ]
   }
 
   private stepTether(dT: number, s: Settings) {
@@ -461,13 +490,15 @@ export class Simulation {
     out.push({
       type: 1, id: 'john', T0: 0, T1: this.T + 1, radius: s.experiment === 'photon' ? 0.4 : 0.6,
       e: this.canPilot ? Math.max(this.john.e, 0.2) : -99, before: true, after: true,
-      at: (T) => this.johnR(T), key: `j${ep}${this.T.toFixed(3)}${this.johnJet.toFixed(2)}${this.johnPos.map((x) => x.toFixed(2)).join(',')}`,
+      at: (T) => this.johnR(T), worldAt: (T) => this.johnPosAt(T),
+      key: `j${ep}${this.T.toFixed(3)}${this.johnJet.toFixed(2)}${this.johnPos.map((x) => x.toFixed(2)).join(',')}`,
     })
     if (this.maryPresent) {
       const p = this.path
       out.push({
         type: 0, id: 'mary', radius: 0.5, before: true, key: `m${ep}`,
         T0: p ? this.Tdrop : 0, T1: p ? p.T[p.T.length - 1] : 1, e: p ? p.e : -99, after: !p, at: (T) => this.maryR(T),
+        worldAt: (T) => scale(AXIS, Math.max(this.maryR(T), 0.02)),
       })
     }
     const m = this.missile
@@ -475,6 +506,7 @@ export class Simulation {
       out.push({
         type: m.beam ? 4 : 2, id: 'missile', radius: m.beam ? 0.35 : 0.36, before: false, after: false, key: `x${ep}`,
         T0: m.T0, T1: m.T[m.T.length - 1], e: m.beam ? 0 : m.e, at: (T) => lookup(m.T, m.r, T),
+        worldAt: (T) => scale(AXIS, Math.max(lookup(m.T, m.r, T), 0.02)),
       })
     if (s.experiment === 'tether') {
       const t1 = this.T
@@ -484,7 +516,7 @@ export class Simulation {
       out.push({
         type: 3, id: 'probe', radius: 0.42, before: true, after: !this.snapped, key: `p${this.T}`,
         T0: Math.min(t0, t1 - 1), T1: t1 + 1e-3, e: this.snapped ? this.snapped.path.e : -99,
-        at: (T) => lookupArr(hT, hR, T),
+        at: (T) => lookupArr(hT, hR, T), worldAt: (T) => scale(AXIS, Math.max(lookupArr(hT, hR, T), 0.02)),
       })
       if (this.snapped && this.probeR <= 0.05) out[out.length - 1].after = false
     }
@@ -495,6 +527,7 @@ export class Simulation {
           out.push({
             type: from === 'mary' ? 4 : 5, id: 'pulse', radius: 0.32, before: false, after: false, key: `${from}${p.T0}${ep}`,
             T0: p.T0, T1: p.T[p.T.length - 1], e: 0, at: (T) => lookup(p.T, p.r, T),
+            worldAt: (T) => scale(AXIS, Math.max(lookup(p.T, p.r, T), 0.02)),
           })
       }
     }

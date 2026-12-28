@@ -6,7 +6,7 @@ import {
 import bhFrag from './shaders/blackhole.frag.glsl?raw'
 import { accumFrag, compositeFrag, downFrag, fullscreenVert, noiseBakeFrag, upFrag } from './shaders/post.ts'
 import { blackbodyTable } from './blackbody.ts'
-import { cross, fOf, imageDirection, norm, scale, type Vec3 } from '../physics/metric.ts'
+import { cross, fOf, imageDirection, norm, scale, unaberrate, type Vec3 } from '../physics/metric.ts'
 import { buildTetrad, localSpeed, staticVelocity } from '../physics/kerr.ts'
 import { tidal } from '../physics/units.ts'
 import { AXIS, SIDE, UP, WALL, johnWorldPos, type SimObject, type Simulation } from '../sim/Simulation.ts'
@@ -222,6 +222,18 @@ export class LabRenderer {
     const shake = this.cockpitShake(pane)
     const b = rotate(f0, r0, cross(r0, f0), l.yaw + shake.yaw, l.pitch + shake.pitch)
     return { pos, ...b, e, ur, fov: l.fov }
+  }
+
+  private markerBeta(pane: Pane, c: ViewCamera): Vec3 {
+    const s = settings.get()
+    if (pane === 'mary') return scale(norm(c.pos), Math.max(-0.95, Math.min(0.95, c.ur / Math.max(c.e, 0.2))))
+    if (pane === 'john' && this.sim.canPilot) {
+      const sp = localSpeed(this.sim.johnVelocity(), this.sim.johnPos, 1, s.spin)
+      const v: Vec3 = [this.sim.johnVelocity()[1], this.sim.johnVelocity()[2], this.sim.johnVelocity()[3]]
+      const n = Math.hypot(...v) || 1
+      return scale(v, Math.min(sp.v, 0.95) / n)
+    }
+    return [0, 0, 0]
   }
 
   private cockpitShake(pane: Pane) {
@@ -491,22 +503,18 @@ export class LabRenderer {
         if (o.id === p.pane) continue
         const key = p.pane + o.id
         let d: Vec3 | null | undefined
-        const rhat = norm(c.pos)
-        if (p.pane === 'mary') {
-          const ahead = o.at(sim.T) > Math.hypot(...c.pos)
-          d = o.id === 'john' || ahead ? rhat : scale(rhat, -1)
-        } else {
-          const slot = k++
-          if (!this.dirCache.has(key) || (slot + this.robin) % 3 === 0) {
-            const vis = (T: number) => (T >= o.T0 || o.before) && (T <= o.T1 || o.after)
-            const fresh = vis(sim.T) || o.id === 'mary'
-              ? imageDirection(c.pos, sim.T, c.e, c.ur, (T) => (vis(T) || o.id === 'mary' ? scale(AXIS, Math.max(o.at(T), 0.02)) : null), sim.geo)
-              : null
-            if (fresh || !this.dirCache.get(key) || !vis(sim.T)) this.dirCache.set(key, fresh)
-          }
-          d = this.dirCache.get(key)
+        const slot = k++
+        if (!this.dirCache.has(key) || (slot + this.robin) % 3 === 0) {
+          const vis = (T: number) => (T >= o.T0 || o.before) && (T <= o.T1 || o.after)
+          const fresh = vis(sim.T) || o.id === 'mary' || o.id === 'john'
+            ? imageDirection(c.pos, sim.T, c.e, c.ur, (T) => (vis(T) || o.id === 'mary' || o.id === 'john' ? o.worldAt(T) : null), sim.geo)
+            : null
+          this.dirCache.set(key, fresh)
         }
+        d = this.dirCache.get(key)
         if (!d) continue
+        const beta = this.markerBeta(p.pane, c)
+        d = unaberrate(d, beta)
         const z = d[0] * c.fwd[0] + d[1] * c.fwd[1] + d[2] * c.fwd[2]
         if (z < 0.05) continue
         const t = tanFov(c.fov, p)
