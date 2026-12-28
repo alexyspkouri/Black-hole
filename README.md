@@ -16,3 +16,5 @@ npm run preview
 ```
 
 On a phone, drag to look, pinch to zoom, and use **Out** / **In** to fire John’s thrusters. Pick a black hole mass on the main screen to change how long the fall from horizon to singularity lasts.
+
+The sky is NASA’s Deep Star Maps 2020 (Gaia DR2). Credit: NASA/Goddard Space Flight Center Scientific Visualization Studio. Gaia DR2: ESA/Gaia/DPAC.

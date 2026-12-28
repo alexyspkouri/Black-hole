@@ -131,6 +131,8 @@ header .seg { background: rgba(11, 13, 18, 0.78); }
 .thrustRead { background: rgba(11, 13, 18, 0.78); border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; font-size: 11.5px; color: var(--muted); display: flex; flex-direction: column; gap: 2px; max-width: 220px; }
 .thrustRead .warn { color: var(--warn); }
 .telemetry { left: 16px; bottom: 74px; display: flex; gap: 8px; pointer-events: none; }
+.app.freeView .telemetry { top: 148px; bottom: auto; }
+.app.freeView .navHud { bottom: 78px; }
 .telemetry section { background: rgba(11, 13, 18, 0.72); border: 1px solid var(--line); border-radius: 10px; padding: 9px 12px; min-width: 206px; font-size: 13px; }
 .telemetry h2 { font-size: 13px; font-weight: 650; display: flex; align-items: center; gap: 6px; margin-bottom: 3px; }
 .telemetry h2 i { width: 9px; height: 9px; border-radius: 50%; }
@@ -257,6 +259,7 @@ td:first-child { text-align: left; color: var(--muted); font-weight: 400; }
   .massBar, .bandBar { width: 100%; overflow-x: auto; }
   .massBar button { flex: 1; }
   .flightBar { left: 8px; top: 118px; }
+  .app.freeView .telemetry { top: 228px; }
   .thrustPad { right: 8px; bottom: 108px; }
   .app.open .thrustPad { bottom: calc(44dvh + 64px); }
   .app.cockpitOn .telemetry { bottom: 132px; }
