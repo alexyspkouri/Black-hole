@@ -112,7 +112,7 @@ export function App() {
     }
   }, [])
   return (
-    <div className={`app ${open ? 'open' : ''} ${s.cockpit && s.view !== 'free' && !s.hawkingLapse ? 'cockpitOn' : ''} ${s.view === 'free' ? 'freeView' : ''}`}>
+    <div className={`app ${open ? 'open' : ''} ${s.cockpit && !s.chase && s.view !== 'free' && !s.hawkingLapse ? 'cockpitOn' : ''} ${s.view === 'free' ? 'freeView' : ''}`}>
       <main>
         <Viewport />
         <header>
@@ -219,6 +219,12 @@ function FlightBar() {
     <div className="flightBar" role="group" aria-label="Flight mode">
       <button aria-pressed={s.flightMode === 'point'} onClick={() => settings.set({ flightMode: 'point' })}>Point & thrust</button>
       <button aria-pressed={s.flightMode === 'locked'} onClick={() => settings.set({ flightMode: 'locked' })}>Locked</button>
+      <button aria-pressed={!s.chase} onClick={() => settings.set({ chase: false })}>Cockpit</button>
+      <button aria-pressed={s.chase} onClick={() => {
+        settings.set({ chase: true })
+        const look = lab.renderer?.look.john
+        if (look) { look.yaw = 0; look.pitch = 0 }
+      }}>Chase</button>
     </div>
   )
 }

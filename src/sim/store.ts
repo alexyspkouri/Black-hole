@@ -49,6 +49,8 @@ export interface Settings {
   showJets: boolean
   /** First-person cockpit interior for John and Mary. Free orbit stays unobstructed. */
   cockpit: boolean
+  /** Third-person chase camera behind John's Starship. */
+  chase: boolean
   /** Shared Sgr A* room. Solo Lab keeps its own clock, warp, and mass controls. */
   multiplayer: boolean
 }
@@ -84,6 +86,7 @@ export const defaults: Settings = {
   showErgo: false,
   showJets: true,
   cockpit: true,
+  chase: false,
   multiplayer: false,
 }
 
