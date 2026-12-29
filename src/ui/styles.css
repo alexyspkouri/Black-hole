@@ -113,12 +113,22 @@ main { position: relative; flex: 1; min-width: 0; }
 .targetPick select { background: #141821; color: var(--ink); border: 1px solid var(--line); border-radius: 6px; padding: 4px; }
 .surfaceRead { border-color: #3d6b4f; }
 .app.cockpitOn .navHud { bottom: 118px; }
+@media (max-width: 700px) {
+  .hullCam { top: auto; bottom: 248px; right: 8px; }
+  .hullCam canvas { width: 156px; }
+  .navHud { left: 8px; bottom: 92px; }
+  .targetRead, .sasRow, .targetPick { max-width: 148px; }
+  .app.cockpitOn .navHud { bottom: 168px; }
+}
 .app.cockpitOn .telemetry { display: none; }
 .app.cockpitOn .thrustPad { bottom: 168px; }
 .app.cockpitOn .flightBar { top: 128px; }
 .viewport canvas:active { cursor: grabbing; }
 .fatal { position: absolute; inset: 0; display: grid; place-items: center; padding: 24px; text-align: center; background: var(--bg); }
 
+.trajectory { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 2; }
+.hullCam { position: absolute; right: 16px; top: 92px; z-index: 4; display: flex; flex-direction: column; gap: 4px; align-items: flex-end; pointer-events: auto; }
+.hullCam canvas { width: min(280px, 42vw); height: auto; border: 1px solid var(--line); border-radius: 8px; background: #05070c; }
 .markers { position: absolute; inset: 0; pointer-events: none; }
 .marker { position: absolute; left: 0; top: 0; font-size: 12px; text-shadow: 0 0 4px #000, 0 0 2px #000; }
 .marker i { position: absolute; width: 26px; height: 26px; margin: -13px; border: 1.5px solid; border-radius: 50%; opacity: 0.65; }
@@ -289,10 +299,13 @@ td:first-child { text-align: left; color: var(--muted); font-weight: 400; }
   .app.cockpitOn .thrustPad { right: 6px; left: auto; bottom: 196px; width: 118px; max-height: 32dvh; overflow-y: auto; gap: 3px; }
   .app.cockpitOn .thrustPad button { min-width: 0; padding: 4px 3px; font-size: 11px; }
   .app:not(.cockpitOn) .navHud { left: 8px; bottom: 168px; max-height: 58dvh; overflow-y: auto; }
-  .app.cockpitOn .navHud { left: 6px; bottom: 196px; }
-  .app.cockpitOn .navball { width: 88px; height: 88px; }
-  .app.cockpitOn .sasRow, .app.cockpitOn .targetRead, .app.cockpitOn .targetPick { max-width: 112px; }
-  .app.cockpitOn .navHud { max-height: 46dvh; overflow-y: auto; }
+  .app.cockpitOn .navHud { left: 6px; bottom: 268px; }
+  .app.cockpitOn .navball { width: 72px; height: 72px; }
+  .app.cockpitOn .sasRow, .app.cockpitOn .targetRead, .app.cockpitOn .targetPick { max-width: 156px; }
+  .app.cockpitOn .navHud { max-height: 52dvh; overflow-y: auto; }
+  .hullCam { top: auto; bottom: 250px; right: 8px; }
+  .hullCam canvas { width: 150px; }
+  .wideOnly { display: none; }
   .app.cockpitOn .sasRow button { padding: 4px 5px; font-size: 10px; }
   .app.cockpitOn .thrustRead { display: none; }
   .mfd, .annunc, .thrustBars { min-width: 0; padding: 3px 5px; }

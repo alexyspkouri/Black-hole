@@ -9,6 +9,9 @@ export async function withBrowser(fn) {
   const exe = [
     'C:/Program Files/Google/Chrome/Application/chrome.exe',
     'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',
+    '/usr/local/bin/google-chrome',
+    '/usr/bin/google-chrome',
+    '/usr/bin/chromium',
   ].find(existsSync)
   if (!exe) throw new Error('No Chrome or Edge found')
 

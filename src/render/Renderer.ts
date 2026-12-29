@@ -62,6 +62,10 @@ function rotate(fwd: Vec3, right: Vec3, up: Vec3, yaw: number, pitch: number) {
 export class LabRenderer {
   readonly gl: WebGLRenderer
   readonly look = new Look()
+  hullFeed: 'aft' | 'port' | 'starboard' | null = null
+  hullCanvas: HTMLCanvasElement | null = null
+  private hullTarget: WebGLRenderTarget | null = null
+  private hullAt = 0
   readonly mobile = isMobile()
   scale = 1
   fps = 60
@@ -235,6 +239,7 @@ export class LabRenderer {
 
   dispose() {
     this.hdr.dispose()
+    this.hullTarget?.dispose()
     this.hist.forEach((h) => h.dispose())
     this.mips.forEach((m) => m.dispose())
     this.noise.dispose()
@@ -277,6 +282,21 @@ export class LabRenderer {
       ;({ e, ur } = sim.maryU(sim.T))
     }
     const flying = pane === 'john' && sim.canPilot
+    if (flying && this.hullFeed) {
+      const half = sim.shipHalf()
+      const rightShip = norm(cross(sim.attitude.forward, sim.attitude.up))
+      if (this.hullFeed === 'aft') {
+        pos = add(add(sim.johnPos, sim.attitude.forward, -half * 5.2), sim.attitude.up, -half * 1.1)
+        const fwd = norm(add(scale(sim.attitude.forward, -1), sim.attitude.up, -0.28))
+        const right = norm(cross(fwd, sim.attitude.up))
+        return { pos, fwd, right, up: cross(right, fwd), e, ur, fov: 68 }
+      }
+      const side = this.hullFeed === 'port' ? -1 : 1
+      pos = add(sim.johnPos, rightShip, side * half * 1.8)
+      const fwd = scale(rightShip, side)
+      const right = norm(cross(fwd, sim.attitude.up))
+      return { pos, fwd, right, up: cross(right, fwd), e, ur, fov: 72 }
+    }
     const chase = flying && settings.get().chase
     if (chase) {
       const m = metersPerM(settings.get().massSun)
@@ -609,6 +629,53 @@ export class LabRenderer {
     const [fb, wb] = panes[1] ? this.fade(panes[1].pane) : [0, 0]
     ;(cu.uFade.value as Vector4).set(fa, wa, fb, wb)
     this.pass(this.comp, null)
+    if (this.hullCanvas && settings.get().hullCam !== 'off' && performance.now() - this.hullAt > 180) {
+      this.hullAt = performance.now()
+      this.drawHullFeed(this.hullCanvas)
+    }
+  }
+
+  /** Low-rate hull camera for the cockpit picture-in-picture. */
+  drawHullFeed(canvas: HTMLCanvasElement) {
+    const mode = settings.get().hullCam
+    if (mode === 'off' || !this.sim.canPilot) return
+    this.hullFeed = mode
+    const cam = this.camera('john')
+    this.hullFeed = null
+    const u = this.bh.uniforms
+    const W = canvas.width
+    const H = canvas.height
+    if (!this.hullTarget || this.hullTarget.width !== W || this.hullTarget.height !== H) {
+      this.hullTarget?.dispose()
+      this.hullTarget = new WebGLRenderTarget(W, H, { type: UnsignedByteType, format: RGBAFormat, depthBuffer: false })
+    }
+    const target = this.hullTarget
+    const prevSteps = u.uSteps.value
+    u.uSteps.value = this.mobile ? 48 : 80
+    ;(u.uView.value as Vector4).set(0, 0, W, H)
+    ;(u.uCamPos.value as Vector3).set(...cam.pos)
+    ;(u.uCamBasis.value as Matrix3).set(cam.right[0], cam.up[0], cam.fwd[0], cam.right[1], cam.up[1], cam.fwd[1], cam.right[2], cam.up[2], cam.fwd[2])
+    ;(u.uObs.value as Vector2).set(cam.e, cam.ur)
+    u.uTanFov.value = Math.tan((cam.fov * Math.PI) / 360)
+    const johnRel: Vec3 = [this.sim.johnPos[0] - cam.pos[0], this.sim.johnPos[1] - cam.pos[1], this.sim.johnPos[2] - cam.pos[2]]
+    u.uDrawJohn.value = 1
+    ;(u.uJohnRel.value as Vector3).set(...johnRel)
+    this.mesh.material = this.bh
+    this.gl.setRenderTarget(target)
+    this.gl.setViewport(0, 0, W, H)
+    this.gl.render(this.scene, this.cam)
+    const pixels = new Uint8Array(W * H * 4)
+    this.gl.readRenderTargetPixels(target, 0, 0, W, H, pixels)
+    this.gl.setRenderTarget(null)
+    u.uSteps.value = prevSteps
+    const ctx = canvas.getContext('2d')
+    if (!ctx) return
+    const image = ctx.createImageData(W, H)
+    for (let y = 0; y < H; y++) {
+      const src = (H - 1 - y) * W * 4
+      image.data.set(pixels.subarray(src, src + W * 4), y * W * 4)
+    }
+    ctx.putImageData(image, 0, 0)
   }
 
   /** CFT excitation width: UV/IR relation (deeper = more spread out), then thermalised. */

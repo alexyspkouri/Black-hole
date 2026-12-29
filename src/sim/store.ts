@@ -51,6 +51,8 @@ export interface Settings {
   cockpit: boolean
   /** Third-person chase camera behind John's Starship. */
   chase: boolean
+  /** Cockpit picture-in-picture hull camera. */
+  hullCam: 'off' | 'aft' | 'port' | 'starboard'
   /** Shared Sgr A* room. Solo Lab keeps its own clock, warp, and mass controls. */
   multiplayer: boolean
 }
@@ -87,6 +89,7 @@ export const defaults: Settings = {
   showJets: true,
   cockpit: true,
   chase: false,
+  hullCam: 'off',
   multiplayer: false,
 }
 
