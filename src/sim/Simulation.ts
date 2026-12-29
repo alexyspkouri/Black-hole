@@ -9,6 +9,8 @@ import {
 import { hoverAccel, hoverState, INTERIOR_TAU, MAX_THRUST, type FlightState } from '../physics/thrust.ts'
 import { MATERIALS, C, G_EARTH, accelPerM, evaporationTime, hawkingTemperature, massForTemperature, metersPerM, secondsPerM, shipHalfGeom, tetherTension, SHIP_MESH_RANGE_M } from '../physics/units.ts'
 import { applyRates, orthonormal, rightOf, sasDirection, slewToward, type Attitude, type SasMode } from './attitude.ts'
+import { lambert, shipCoordVelocity, solve3 } from './lambert.ts'
+import { orbitState } from './bodies.ts'
 import { settings, type Settings, type Snapshot } from './store.ts'
 import {
   altitudeOf, bodyStates, closingSpeed, planetVelocityAt, soiRadius, surfacePoint, type BodyState,
@@ -36,6 +38,20 @@ export interface Pulse {
   arriveT: number | null
   arriveTau: number | null
   arriveR: number | null
+}
+
+export interface InterceptPlan {
+  dv: Vec3
+  dvMag: number
+  dvMs: number
+  burnTime: number
+  tof: number
+  tofSeconds: number
+  closestM: number
+  arrival: Vec3
+  burnDir: Vec3
+  coast: Vec3[]
+  arc: Vec3[]
 }
 
 export interface SimObject {
@@ -71,6 +87,8 @@ export class Simulation {
   maryAttitude: Attitude = orthonormal([0, 0, 1], [0, 1, 0])
   formation = false
   sas: SasMode = 'free'
+  intercept: InterceptPlan | null = null
+  private interceptAge = 99
   mainBurn = 0
   rcsTrans: Vec3 = [0, 0, 0]
   rcsRot = { pitch: 0, yaw: 0, roll: 0 }
@@ -218,6 +236,149 @@ export class Simulation {
     if (peer) return peer.pos
     const body = this.targetBody()
     return body ? body.pos : this.maryWorld()
+  }
+
+  predictTarget(T: number): Vec3 {
+    const peer = this.peerTarget()
+    if (peer) {
+      const dt = T - this.T
+      return add(peer.pos, peer.vel, dt)
+    }
+    const body = this.targetBody()
+    if (body) return orbitState(body.spec, T).pos
+    return this.maryWorld(T)
+  }
+
+  solveIntercept() {
+    if (!this.canPilot) {
+      this.intercept = null
+      return
+    }
+    const r1 = this.ship.pos
+    const vShip = shipCoordVelocity(this.ship.u)
+    const rNow = Math.max(len(r1), 1)
+    const rTgt = Math.max(len(this.targetWorld()), rNow)
+    const period = 2 * Math.PI * Math.pow(Math.max(rNow, rTgt), 1.5)
+    let best: { tof: number; v1: Vec3; dv: number } | null = null
+    for (let i = 1; i <= 16; i++) {
+      const tof = period * (0.06 + (1.6 * i) / 16)
+      const r2 = this.predictTarget(this.T + tof)
+      const sol = lambert(r1, r2, tof, 1, true) ?? lambert(r1, r2, tof, 1, false)
+      if (!sol) continue
+      const dv = len(add(sol.v1, vShip, -1))
+      if (!best || dv < best.dv) best = { tof, v1: sol.v1, dv }
+    }
+    if (!best) {
+      this.intercept = null
+      return
+    }
+    const refined = this.refineIntercept(best.tof, best.v1)
+    const mass = settings.get().massSun
+    const accel = Math.max(this.pilotAccelMagnitude(), 1e-8)
+    const dvMs = refined.dv * C
+    this.intercept = {
+      dv: refined.dvVec,
+      dvMag: refined.dv,
+      dvMs,
+      burnTime: refined.dv / accel * secondsPerM(mass),
+      tof: refined.tof,
+      tofSeconds: refined.tof * secondsPerM(mass),
+      closestM: refined.closest * metersPerM(mass),
+      arrival: this.predictTarget(this.T + refined.tof),
+      burnDir: len(refined.dvVec) > 1e-8 ? norm(refined.dvVec) : this.attitude.forward,
+      coast: refined.coast,
+      arc: refined.arc,
+    }
+  }
+
+  applyInterceptBurn() {
+    if (!this.intercept) this.solveIntercept()
+    if (!this.intercept) return
+    settings.set({ hoverAssist: false })
+    const v = add(shipCoordVelocity(this.ship.u), this.intercept.dv)
+    const u = normalizeTimelike([1, v[0], v[1], v[2]], this.ship.pos, 1, this.geo.a ?? 0)
+    this.ship = { ...this.ship, u }
+    this.sas = 'intercept'
+  }
+
+  private pilotAccelMagnitude() {
+    const a = this.pilotAccel()
+    const mag = len(a)
+    if (mag > 1e-8) return mag
+    return MAX_THRUST * this.thrustScale() * this.maneuverScale()
+  }
+
+  private coastTo(v1: Vec3, tof: number, steps: number) {
+    const spin = this.geo.a ?? 0
+    const tEnd = this.ship.t + tof
+    let ship: Ship3 = { ...this.ship, u: normalizeTimelike([1, v1[0], v1[1], v1[2]], this.ship.pos, 1, spin) }
+    const arc: Vec3[] = [ship.pos]
+    let closest = Infinity
+    const dT = tof / steps
+    let guard = 0
+    while (ship.t < tEnd - 1e-6 && guard++ < steps * 4) {
+      const remain = tEnd - ship.t
+      const u0 = Math.max(ship.u[0], 0.2)
+      ship = stepShip3(ship, [0, 0, 0], Math.min(dT, remain) / u0, 1, spin)
+      if (guard % Math.max(1, Math.floor(steps / 48)) === 0 || ship.t >= tEnd - 1e-6) arc.push(ship.pos)
+      const miss = len(add(ship.pos, this.predictTarget(ship.t), -1))
+      if (miss < closest) closest = miss
+    }
+    return { ship, arc, closest }
+  }
+
+  private refineIntercept(tof: number, v1: Vec3) {
+    const vShip = shipCoordVelocity(this.ship.u)
+    let v = v1
+    let flown = this.coastTo(v, tof, 48)
+    for (let i = 0; i < 4; i++) {
+      const want = this.predictTarget(flown.ship.t)
+      const err = add(want, flown.ship.pos, -1)
+      if (len(err) < 2e-5) break
+      const eps = 1e-4
+      const cols: Vec3[] = []
+      for (let axis = 0; axis < 3; axis++) {
+        const bumped: Vec3 = [v[0], v[1], v[2]]
+        bumped[axis] += eps
+        const moved = this.coastTo(bumped, tof, 36).ship.pos
+        cols.push(scale(add(moved, flown.ship.pos, -1), 1 / eps))
+      }
+      const delta = solve3(cols, err)
+      if (!delta) break
+      const mag = len(delta)
+      v = add(v, mag > 0.2 ? scale(delta, 0.2 / mag) : delta)
+      flown = this.coastTo(v, tof, 48)
+    }
+    // Finish on a fine coast so the published miss matches the flight integrator.
+    flown = this.coastTo(v, tof, 640)
+    for (let i = 0; i < 3; i++) {
+      const err = add(this.predictTarget(flown.ship.t), flown.ship.pos, -1)
+      if (len(err) < 2e-6) break
+      const eps = 3e-5
+      const cols: Vec3[] = []
+      for (let axis = 0; axis < 3; axis++) {
+        const bumped: Vec3 = [v[0], v[1], v[2]]
+        bumped[axis] += eps
+        const moved = this.coastTo(bumped, tof, 480).ship.pos
+        cols.push(scale(add(moved, flown.ship.pos, -1), 1 / eps))
+      }
+      const delta = solve3(cols, err)
+      if (!delta) break
+      v = add(v, delta)
+      flown = this.coastTo(v, tof, 640)
+    }
+    const arc = flown.arc
+    const closest = this.coastTo(v, tof, 1800).closest
+    let coastShip = this.ship
+    const coast: Vec3[] = [coastShip.pos]
+    const coastT = Math.min(tof, 2 * Math.PI * Math.pow(Math.max(len(this.ship.pos), 1), 1.5) * 0.35)
+    for (let i = 0; i < 28; i++) {
+      const u0 = Math.max(coastShip.u[0], 0.2)
+      coastShip = stepShip3(coastShip, [0, 0, 0], (coastT / 28) / u0, 1, this.geo.a ?? 0)
+      coast.push(coastShip.pos)
+    }
+    const dvVec = add(v, vShip, -1)
+    return { tof, dv: len(dvVec), dvVec, closest, arc, coast }
   }
 
   targetVelocity(): Vec3 {
@@ -565,7 +726,14 @@ export class Simulation {
   step(dtReal: number) {
     const s = settings.get()
     this.wallT += dtReal
-    if (s.paused) return
+    if (s.paused) {
+      this.interceptAge += dtReal
+      if (this.canPilot && this.interceptAge > 0.5) {
+        this.interceptAge = 0
+        this.solveIntercept()
+      }
+      return
+    }
     if (s.hawkingLapse) {
       this.lapse = Math.min(this.lapse + dtReal / LAPSE_SECONDS, 1.05)
       return
@@ -578,6 +746,11 @@ export class Simulation {
     const Tprev = this.T
     this.T += dT
     this.bodies = bodyStates(this.T, s.massSun)
+    this.interceptAge += dtReal
+    if (this.canPilot && this.interceptAge > 0.5) {
+      this.interceptAge = 0
+      this.solveIntercept()
+    }
     this.stepJohn(dT, s)
     this.settleLanding(s)
 
@@ -713,7 +886,9 @@ export class Simulation {
   private stepAttitude(dtau: number) {
     const vel: Vec3 = [this.ship.u[1], this.ship.u[2], this.ship.u[3]]
     const toTarget = add(this.targetWorld(), this.ship.pos, -1)
-    const want = sasDirection(this.sas, this.ship.pos, vel, len(toTarget) > 1e-8 ? toTarget : null)
+    const want = this.sas === 'intercept' && this.intercept
+      ? this.intercept.burnDir
+      : sasDirection(this.sas, this.ship.pos, vel, len(toTarget) > 1e-8 ? toTarget : null)
     if (want) this.attitude = slewToward(this.attitude, want, 0.9 * Math.max(dtau, 0.01))
     const { pitch, yaw, roll } = this.rcsRot
     if (pitch || yaw || roll) this.attitude = applyRates(this.attitude, pitch * 0.8 * dtau, yaw * 0.8 * dtau, roll * 0.8 * dtau)

@@ -4,7 +4,9 @@ import { net } from '../net/client.ts'
 import { LabRenderer, type Pane } from '../render/Renderer.ts'
 import { settings, snapshot, useSettings, useSnapshot } from '../sim/store.ts'
 import { CockpitLayer } from './Cockpit.tsx'
+import { HullCam } from './HullCam.tsx'
 import { NavHud } from './NavHud.tsx'
+import { TrajectoryLayer } from './TrajectoryLayer.tsx'
 
 const clamp = (x: number, a: number, b: number) => Math.max(a, Math.min(b, x))
 
@@ -172,7 +174,9 @@ export function Viewport() {
     <div className="viewport" ref={box}>
       <canvas ref={canvas} aria-label="Ray-traced view of the black hole" />
       <div className="markers" ref={labels} />
+      {ready && <TrajectoryLayer />}
       {ready && <CockpitLayer />}
+      {ready && <HullCam />}
       {ready && <NavHud />}
       {ready && <PaneOverlays />}
       {!ready && !error && <div className="fatal loading">Preparing the ray tracer. The first visit can take several seconds.</div>}

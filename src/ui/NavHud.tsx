@@ -13,6 +13,7 @@ const MARKS: { id: SasMode; label: string; color: string }[] = [
   { id: 'radialOut', label: 'OUT', color: '#7ad0ff' },
   { id: 'radialIn', label: 'IN', color: '#7ad0ff' },
   { id: 'target', label: 'TGT', color: '#ff8d8d' },
+  { id: 'intercept', label: 'INT', color: '#7dffb0' },
 ]
 
 function project(dir: Vec3, fwd: Vec3, right: Vec3, up: Vec3) {
@@ -58,6 +59,7 @@ export function NavHud() {
         radialOut: norm(sim.johnPos),
         radialIn: scale(norm(sim.johnPos), -1),
         target: norm(add(sim.targetWorld(), sim.johnPos, -1)),
+        intercept: sim.intercept?.burnDir ?? null,
       }
       hits.current = []
       const bh = scale(norm(sim.johnPos), -1)
@@ -196,9 +198,16 @@ export function NavHud() {
         <span>Target {read.name}</span>
         <b>{rangeLabel}</b>
         <span>{fmt(read.meters / read.rs, 4)} r_s</span>
+        {lab.sim.intercept && <>
+          <span>INT Δv {fmt(lab.sim.intercept.dvMs, 3)} m/s</span>
+          <span>{lab.sim.intercept.burnTime > lab.sim.intercept.tofSeconds ? `impulse · ${fmt(lab.sim.intercept.burnTime, 3)} s` : `burn ${fmt(lab.sim.intercept.burnTime, 3)} s`}</span>
+          <span>intercept {fmt(lab.sim.intercept.tofSeconds, 3)} s</span>
+          <span>closest {lab.sim.intercept.closestM < 1000 ? `${fmt(lab.sim.intercept.closestM, 3)} m` : `${fmt(lab.sim.intercept.closestM / 1000, 3)} km`}</span>
+          <button onClick={() => { lab.sim.setSas('intercept'); lab.sim.applyInterceptBurn() }}>Intercept burn</button>
+        </>}
         <span>closing {fmt(closeMs, 3)} m/s</span>
-        <span>speed {fmt(read.speed * C, 3)} m/s</span>
-        <span>target clock / yours {fmt(read.clock, 3)}</span>
+        <span className="wideOnly">speed {fmt(read.speed * C, 3)} m/s</span>
+        <span className="wideOnly">target clock / yours {fmt(read.clock, 3)}</span>
         <button onClick={() => lab.sim.quickApproach()}>Quick approach</button>
         {!s.multiplayer && <button onClick={() => {
           lab.sim.placeFormation()

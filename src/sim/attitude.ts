@@ -1,6 +1,6 @@
 import { add, cross, dot, len, norm, scale, type Vec3 } from '../physics/metric.ts'
 
-export type SasMode = 'free' | 'prograde' | 'retrograde' | 'radialIn' | 'radialOut' | 'target'
+export type SasMode = 'free' | 'prograde' | 'retrograde' | 'radialIn' | 'radialOut' | 'target' | 'intercept'
 
 export interface Attitude {
   forward: Vec3

@@ -9,6 +9,7 @@ import {
   ergosphereRadius, frameDragOmega, hoverShip, kerrConstants, kerrHorizon, kerrIsco, ksRadius, stepShip3,
 } from '../src/physics/kerr.ts'
 import { diskTempForMass, metersPerM, observedTemperature, passbandResponse, shipHalfGeom } from '../src/physics/units.ts'
+import { lambert } from '../src/sim/lambert.ts'
 
 let failed = 0
 function check(name: string, got: number, want: number, tol: number) {
@@ -257,6 +258,17 @@ assert('Sgr A* ship is sub-kilometre in geometric units', shipHalfGeom(4.3e6) < 
   const sky8 = statSync(new URL('../public/starmap_2020_8k.webp', import.meta.url)).size
   assert('4K Milky Way map stays within a phone-friendly download', sky4 > 400_000 && sky4 < 3_500_000)
   assert('8K Milky Way map is present for desktop', sky8 > sky4 && sky8 < 8_000_000)
+}
+
+{
+  const r = 14
+  const v = 1 / Math.sqrt(r)
+  const sol = lambert([r, 0, 0], [0, r, 0], (Math.PI / 2) * Math.pow(r, 1.5), 1, true)
+  assert('Lambert quarter-orbit exists', !!sol)
+  if (sol) {
+    check('Lambert departure speed on a circular quarter-orbit', Math.hypot(...sol.v1), v, 0.03)
+    check('Lambert arrival speed on a circular quarter-orbit', Math.hypot(...sol.v2), v, 0.03)
+  }
 }
 
 console.log(failed ? `\n${failed} check(s) FAILED` : '\nAll physics checks passed')
