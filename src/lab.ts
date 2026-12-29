@@ -78,5 +78,7 @@ export function applyUrl() {
   if (q.get('scope') === '1') extra.telescope = true
   if (q.get('cockpit') === '0') extra.cockpit = false
   if (q.get('cockpit') === '1') extra.cockpit = true
+  if (q.get('chase') === '1') extra.chase = true
+  if (q.get('chase') === '0') extra.chase = false
   startExperiment(pick('exp', ['none', 'clocks', 'tether', 'missile', 'tidal', 'photon', 'lambda'] as const) ?? 'none', extra)
 }

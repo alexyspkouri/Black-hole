@@ -392,6 +392,14 @@ export class Simulation {
     this.sas = mode
   }
 
+  /** Point-and-thrust drag yaws and pitches the hull in the ship frame. */
+  steer(yaw: number, pitch: number) {
+    if (!this.canPilot) return
+    this.sas = 'free'
+    this.attitude = applyRates(this.attitude, pitch, yaw, 0)
+    this.nose = this.attitude.forward
+  }
+
   placeFormation() {
     const side = rightOf(this.attitude)
     const ahead = 220 / metersPerM(settings.get().massSun)
@@ -629,7 +637,8 @@ export class Simulation {
       this.jetDir = mag > 1e-5 ? scale(accel, -1 / mag) : scale(this.attitude.forward, -1)
       this.nose = this.attitude.forward
       this.johnJet = mag > 1e-4 ? Math.min(1, mag / MAX_THRUST) : 0
-      if (this.thrustCmd !== 0 || this.brakeCmd > 0 || len(this.strafe) > 0) this.johnJet = Math.max(this.johnJet, 0.55)
+      if (this.mainBurn > 0) this.johnJet = Math.max(this.johnJet, this.mainBurn)
+      if (this.thrustCmd !== 0 || this.brakeCmd > 0 || len(this.strafe) > 0) this.johnJet = Math.max(this.johnJet, 0.22)
       const remainT = targetT - this.ship.t
       const near = this.nearestPlanet()
       const inWell = !!near && near.alt <= soiRadius(near.body)
@@ -649,7 +658,8 @@ export class Simulation {
         const dT = Math.min(remainT, 0.004)
         const u0 = Math.max(this.ship.u[0], 0.2)
         const vel: Vec3 = [this.ship.u[1] / u0, this.ship.u[2] / u0, this.ship.u[3] / u0]
-        const drive = add(accel, scale(norm(this.ship.pos), -hoverAccel(Math.max(holdR, this.rh * 1.01), this.geo)))
+        // The station frame already holds against gravity. Integrate the pilot burn, and keep the hover vector in the thrust readout.
+        const drive = this.pilotAccel()
         const nextVel = add(vel, drive, dT)
         const pos = add(this.ship.pos, nextVel, dT)
         const next = normalizeTimelike([1, nextVel[0], nextVel[1], nextVel[2]], pos, 1, spin)
@@ -710,7 +720,7 @@ export class Simulation {
     this.nose = this.attitude.forward
   }
 
-  private commandedAccel(s: Settings): Vec3 {
+  private pilotAccel(): Vec3 {
     const right = rightOf(this.attitude)
     const body = add(add(scale(right, this.rcsTrans[0]), this.attitude.up, this.rcsTrans[1]), this.attitude.forward, this.rcsTrans[2])
     let accel: Vec3 = [0, 0, 0]
@@ -719,31 +729,40 @@ export class Simulation {
     if (main > 0) accel = add(accel, this.attitude.forward, MAX_THRUST * main * scaleThrust)
     if (len(body) > 1e-4) accel = add(accel, norm(body), MAX_THRUST * 0.22 * scaleThrust)
     if (this.thrustCmd < 0 || this.brakeCmd > 0) accel = add(accel, this.attitude.forward, -MAX_THRUST * 0.22 * scaleThrust)
+    return accel
+  }
+
+  private hoverHold(s: Settings): Vec3 {
+    if (!s.hoverAssist || this.landed) return [0, 0, 0]
+    const spin = this.geo.a ?? 0
+    const pos = this.ship.pos
+    const r = ksRadius(pos, spin)
+    const ergo = inErgosphere(pos, 1, spin)
+    const need = hoverAccel(Math.max(r, this.rh * 1.01), this.geo)
+    const near = this.nearestPlanet()
+    const inWell = !!near && near.alt < soiRadius(near.body)
+    if (inWell || ergo || r <= this.rh * 1.002 || !isFinite(need) || need > MAX_THRUST) return [0, 0, 0]
+    return scale(norm(pos), need)
+  }
+
+  private commandedAccel(s: Settings): Vec3 {
+    const accel = this.pilotAccel()
     const planetG = this.planetAccel()
+    const hover = this.hoverHold(s)
     // Local landing thrust is far below the interplanetary 1e-5 cutoff, so any commanded burn still counts.
     if (len(accel) > 0) {
-      const spin = this.geo.a ?? 0
-      const r = ksRadius(this.ship.pos, spin)
-      const need = hoverAccel(Math.max(r, this.rh * 1.01), this.geo)
-      const hover = s.hoverAssist && r > this.rh * 1.002 && isFinite(need) && need <= MAX_THRUST
-        ? scale(norm(this.ship.pos), need)
-        : [0, 0, 0] as Vec3
-      return add(add(accel, planetG), hover)
+      const total = add(add(accel, planetG), hover)
+      const mag = len(total)
+      return mag > MAX_THRUST ? scale(total, MAX_THRUST / mag) : total
     }
     if (this.landed) return [0, 0, 0]
     const spin = this.geo.a ?? 0
     const pos = this.ship.pos
-    const rhat = norm(pos)
     const theta = spinAxisAngle(pos)
     const r = ksRadius(pos, spin)
     const ergo = inErgosphere(pos, 1, spin)
-    const need = hoverAccel(Math.max(r, this.rh * 1.01), this.geo)
     const speed = localSpeed(this.ship.u, pos, 1, spin).v
-    const near = this.nearestPlanet()
-    const inWell = !!near && near.alt < soiRadius(near.body)
-    if (s.hoverAssist && !inWell && !ergo && r > this.rh * 1.002 && isFinite(need) && need <= MAX_THRUST && speed < 0.08) {
-      return scale(rhat, Math.min(MAX_THRUST, need))
-    }
+    if (len(hover) > 0 && speed < 0.08) return hover
     if (ergo) {
       // Static hovering is impossible: cancel only the part of the velocity that is not co-rotation.
       const omega = frameDragOmega(Math.max(r, this.rh * 1.001), theta, 1, spin)

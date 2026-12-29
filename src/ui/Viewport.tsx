@@ -44,7 +44,9 @@ export function Viewport() {
       net.frame()
       r.render(dt)
       const sNow = settings.get()
-      if (sNow.cockpit && sNow.view !== 'free') {
+      if (sNow.cockpit && !sNow.chase && sNow.view !== 'free') {
+        r.look.john.yaw = 0
+        r.look.john.pitch = 0
         el.querySelectorAll<HTMLElement>('.cockpit').forEach((node) => {
           const pane = node.classList.contains('mary') ? 'mary' : 'john'
           const look = r.look[pane]
@@ -124,8 +126,17 @@ export function Viewport() {
         } else {
           const l = r.look[pane]
           const k = (Math.min(l.fov, 90) * Math.PI) / 180 / cv.clientHeight
-          l.yaw -= dx * k
-          l.pitch = clamp(l.pitch + dy * k, -1.55, 1.55)
+          const s = settings.get()
+          const steerHull = pane === 'john' && lab.sim.canPilot && !s.hawkingLapse
+          if (steerHull) {
+            // Drag turns the hull. The cockpit and chase camera stay locked to the nose.
+            lab.sim.steer(-dx * k, dy * k)
+            l.yaw = 0
+            l.pitch = 0
+          } else {
+            l.yaw -= dx * k
+            l.pitch = clamp(l.pitch + dy * k, -1.55, 1.55)
+          }
         }
       } else if (pts.size === 2) {
         const [a, b] = [...pts.values()]

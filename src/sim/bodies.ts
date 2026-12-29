@@ -32,6 +32,8 @@ export interface BodyState {
   pos: Vec3
   vel: Vec3
   radius: number
+  /** Collision radius in metres, used for metre-scale surface detail. */
+  radiusM: number
   /** Terrain amplitude in geometric units. */
   relief: number
 }
@@ -123,7 +125,7 @@ function valueNoise(p: Vec3, seed: number) {
 }
 
 /** Terrain height above the reference sphere, in the same units as `radius`. Direction is unit length. */
-export function terrainHeight(dir: Vec3, spec: BodySpec, radius: number) {
+export function terrainHeight(dir: Vec3, spec: BodySpec, radius: number, radiusM = radius * 6.349679671e9) {
   let amp = 1
   let freq = 3.2
   let sum = 0
@@ -143,12 +145,18 @@ export function terrainHeight(dir: Vec3, spec: BodySpec, radius: number) {
   const bowl = crater > 0.72 ? -Math.max(0, 0.34 - d) * 1.6 + Math.max(0, 0.08 - Math.abs(d - 0.34)) * 2.2 : 0
   const grit = (valueNoise(scale(dir, 48), spec.seed + 63) * 2 - 1) * 0.012
     + (valueNoise(scale(dir, 140), spec.seed + 79) * 2 - 1) * 0.005
+  const spanM = Math.max(radiusM, 1)
   const relief = radius * (spec.ice ? 0.018 : 0.024)
-  return relief * (0.62 * (sum / normSum) + 0.28 * (ridge - 0.45) + bowl + grit)
+  const rockM = (valueNoise(scale(dir, spanM / 180), spec.seed + 91) * 2 - 1) * 28
+    + (valueNoise(scale(dir, spanM / 18), spec.seed + 107) * 2 - 1) * 3.2
+    + (valueNoise(scale(dir, spanM / 4.5), spec.seed + 131) * 2 - 1) * 0.7
+  const terrace = Math.floor(ridge * 6) / 6
+  const fine = rockM / spanM
+  return relief * (0.58 * (sum / normSum) + 0.22 * (terrace - 0.45) + bowl + grit) + fine
 }
 
 export function surfaceRadius(dir: Vec3, body: BodyState) {
-  return body.radius + terrainHeight(dir, body.spec, body.radius)
+  return body.radius + terrainHeight(dir, body.spec, body.radius, body.radiusM)
 }
 
 export function bodyStates(T: number, massSun: number): BodyState[] {
@@ -156,7 +164,7 @@ export function bodyStates(T: number, massSun: number): BodyState[] {
     const { pos, vel } = orbitState(spec, T)
     const peri = spec.a * (1 - spec.e)
     const radius = spec.kind === 'planet' ? planetRadius(spec, massSun, peri) : spec.radiusM
-    return { spec, pos, vel, radius, relief: radius * (spec.ice ? 0.018 : 0.024) }
+    return { spec, pos, vel, radius, radiusM: radius * metersPerM(massSun), relief: radius * (spec.ice ? 0.018 : 0.024) }
   })
 }
 

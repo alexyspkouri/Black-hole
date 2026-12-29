@@ -6,7 +6,7 @@ import {
 import bhFrag from './shaders/blackhole.frag.glsl?raw'
 import { accumFrag, compositeFrag, downFrag, fullscreenVert, noiseBakeFrag, upFrag } from './shaders/post.ts'
 import { blackbodyTable } from './blackbody.ts'
-import { cross, fOf, imageDirection, norm, scale, unaberrate, type Vec3 } from '../physics/metric.ts'
+import { add, cross, fOf, imageDirection, norm, scale, unaberrate, type Vec3 } from '../physics/metric.ts'
 import { buildTetrad, localSpeed, staticVelocity } from '../physics/kerr.ts'
 import { metersPerM, tidal } from '../physics/units.ts'
 import { AXIS, SIDE, UP, WALL, johnWorldPos, type SimObject, type Simulation } from '../sim/Simulation.ts'
@@ -149,7 +149,7 @@ export class LabRenderer {
       uBodyRad: { value: Array.from({ length: 5 }, () => new Vector4()) },
       uBodyCol: { value: Array.from({ length: 5 }, () => new Vector3()) },
       uBodyVel: { value: Array.from({ length: 5 }, () => new Vector4()) },
-      uLegs: { value: 0 }, uDust: { value: 0 },
+      uLegs: { value: 0 }, uDust: { value: 0 }, uMeter: { value: 1 }, uAglM: { value: 1e9 },
       uPeerCount: { value: 0 },
       uPeerRel: { value: Array.from({ length: 8 }, () => new Vector3()) },
       uPeerFwd: { value: Array.from({ length: 8 }, () => new Vector3(0, 0, 1)) },
@@ -277,10 +277,29 @@ export class LabRenderer {
       ;({ e, ur } = sim.maryU(sim.T))
     }
     const flying = pane === 'john' && sim.canPilot
+    const chase = flying && settings.get().chase
+    if (chase) {
+      const m = metersPerM(settings.get().massSun)
+      const rightShip = norm(cross(sim.attitude.forward, sim.attitude.up))
+      // Behind, above, and a little to the side so the 50 m hull reads as a Starship rather than a rear disk.
+      pos = add(add(add(sim.johnPos, sim.attitude.forward, -108 / m), sim.attitude.up, 34 / m), rightShip, 46 / m)
+    }
     const f0 = flying ? sim.attitude.forward : norm(scale(pos, -1))
     const r0 = flying ? norm(cross(f0, sim.attitude.up)) : norm(cross(f0, [0, 1, 0]))
     const up0 = flying ? norm(cross(r0, f0)) : cross(r0, f0)
     const l = look[pane]
+    if (flying && settings.get().cockpit && !chase) {
+      l.yaw = 0
+      l.pitch = 0
+    }
+    if (chase) {
+      // Look slightly under the hull so the ship sits in the open upper frame, with the nose and sky ahead.
+      const m = metersPerM(settings.get().massSun)
+      const aim = add(add(sim.johnPos, sim.attitude.forward, 6 / m), sim.attitude.up, -22 / m)
+      const fwd = norm(add(aim, pos, -1))
+      const right = norm(cross(fwd, sim.attitude.up))
+      return { pos, fwd, right, up: cross(right, fwd), e, ur, fov: Math.min(l.fov, 36) }
+    }
     const shake = this.cockpitShake(pane)
     const b = rotate(f0, r0, up0, l.yaw + shake.yaw, l.pitch + shake.pitch)
     return { pos, ...b, e, ur, fov: l.fov }
@@ -314,10 +333,9 @@ export class LabRenderer {
 
   private cockpitShake(pane: Pane) {
     const s = settings.get()
-    if (!s.cockpit || pane === 'free' || s.hawkingLapse) return { yaw: 0, pitch: 0 }
+    if (!s.cockpit || s.chase || pane === 'free' || pane === 'john' || s.hawkingLapse) return { yaw: 0, pitch: 0 }
     const t = this.clock
     let amp = 0
-    if (pane === 'john') amp += Math.min(1, this.sim.johnJet) * 0.01
     if (pane === 'mary') {
       const tide = tidal(Math.max(this.sim.maryR(this.sim.T), 0.05), this.sim.geo.lam, s.massSun).radial
       amp += Math.min(0.014, Math.max(0, Math.log10(Math.max(tide, 1e-4)) - 0.2) * 0.003)
@@ -503,7 +521,8 @@ export class LabRenderer {
       const range = sim.shipMeshRange()
       u.uShipHalf.value = sim.shipHalf()
       u.uTrueScale.value = s.hawkingLapse ? 0 : 1
-      u.uDrawJohn.value = p.pane !== 'john' && Math.hypot(...johnRel) < range ? 1 : 0
+      const chase = p.pane === 'john' && sim.canPilot && s.chase
+      u.uDrawJohn.value = (p.pane !== 'john' || chase) && Math.hypot(...johnRel) < range ? 1 : 0
       u.uDrawMary.value = p.pane !== 'mary' && sim.maryPresent && Math.hypot(...maryRel) < range ? 1 : 0
       u.uMainBurn.value = sim.mainBurn
       ;(u.uRcs.value as Vector3).set(...sim.rcsTrans)
@@ -525,6 +544,8 @@ export class LabRenderer {
         ;(u.uBodyVel.value as Vector4[])[i].set(body.vel[0], body.vel[1], body.vel[2], spin)
       })
       u.uLegs.value = sim.legs
+      u.uMeter.value = metersPerM(s.massSun)
+      u.uAglM.value = sim.surfaceReadout()?.aglM ?? 1e9
       const surf = sim.surfaceReadout()
       u.uDust.value = surf && (sim.mainBurn > 0.05 || sim.landed) && surf.aglM < 800 ? Math.min(1, sim.mainBurn + (sim.landed ? 0.15 : 0)) : 0
       const peerRange = sim.shipMeshRange()

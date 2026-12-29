@@ -168,7 +168,7 @@ function CockpitPane({ pane, rect }: { pane: Pane; rect: { x: number; y: number;
 export function CockpitLayer() {
   const s = useSettings()
   const snap = useSnapshot()
-  if (!s.cockpit || s.hawkingLapse || s.view === 'free' || !snap) return null
+  if (!s.cockpit || s.chase || s.hawkingLapse || s.view === 'free' || !snap) return null
   const panes = lab.renderer?.panes() ?? []
   return (
     <div className="cockpitLayer" aria-hidden="true">

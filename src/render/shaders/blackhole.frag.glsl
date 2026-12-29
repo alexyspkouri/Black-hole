@@ -73,7 +73,7 @@ uniform vec3 uBodyRel[5];
 uniform vec4 uBodyRad[5]; // radius, relief, seed, ice
 uniform vec3 uBodyCol[5];
 uniform vec4 uBodyVel[5]; // velocity xyz, spin angle
-uniform float uLegs, uDust;
+uniform float uLegs, uDust, uMeter, uAglM;
 uniform int uPeerCount;
 uniform vec3 uPeerRel[8];
 uniform vec3 uPeerFwd[8];
@@ -351,7 +351,7 @@ float bodyNoise(vec3 p, float seed) {
   float nx01 = mix(n001, n101, f.x), nx11 = mix(n011, n111, f.x);
   return mix(mix(nx00, nx10, f.y), mix(nx01, nx11, f.y), f.z);
 }
-float terrain(vec3 dir, float seed, float ice) {
+float terrain(vec3 dir, float seed, float ice, float radius) {
   float amp = 1.0, freq = 3.2, sum = 0.0, normSum = 0.0;
   for (int i = 0; i < 5; i++) {
     sum += (bodyNoise(dir * freq, seed + float(i) * 3.0) * 2.0 - 1.0) * amp;
@@ -368,7 +368,13 @@ float terrain(vec3 dir, float seed, float ice) {
   float bowl = crater > 0.72 ? -max(0.0, 0.34 - d) * 1.6 + max(0.0, 0.08 - abs(d - 0.34)) * 2.2 : 0.0;
   float grit = (bodyNoise(dir * 48.0, seed + 63.0) * 2.0 - 1.0) * 0.012
     + (bodyNoise(dir * 140.0, seed + 79.0) * 2.0 - 1.0) * 0.005;
-  return 0.62 * (sum / normSum) + 0.28 * (ridge - 0.45) + bowl + grit;
+  float spanM = max(radius * uMeter, 1.0);
+  float rockM = (bodyNoise(dir * (spanM / 180.0), seed + 91.0) * 2.0 - 1.0) * 28.0
+    + (bodyNoise(dir * (spanM / 18.0), seed + 107.0) * 2.0 - 1.0) * 3.2
+    + (bodyNoise(dir * (spanM / 4.5), seed + 131.0) * 2.0 - 1.0) * 0.7;
+  float terrace = floor(ridge * 6.0) / 6.0;
+  float relief = radius * (ice > 0.5 ? 0.018 : 0.024);
+  return (relief * (0.58 * (sum / normSum) + 0.22 * (terrace - 0.45) + bowl + grit) + rockM / uMeter) / max(relief, 1e-8);
 }
 float starshipSdf(vec3 q) {
   // Local frame: +z nose, units of half-length. 50 m tall, 9 m diameter.
@@ -894,19 +900,19 @@ void main() {
       } else {
         float relief = uBodyRad[i].y;
         float t1 = b + sqrt(disc);
-        float stepT = max((t1 - t) / 28.0, rad * 0.002);
+        float stepT = max((t1 - t) / 48.0, 2.0 / max(uMeter, 1.0));
         float tt = max(t, 0.0);
         bool hit = false;
-        for (int k = 0; k < 36; k++) {
+        for (int k = 0; k < 64; k++) {
           vec3 p = rd * tt;
           vec3 local = p - rel;
           float dist = length(local);
           vec3 dir = local / max(dist, 1e-8);
           float ang = uBodyVel[i].w;
           vec3 spun = vec3(cos(ang) * dir.x + sin(ang) * dir.z, dir.y, -sin(ang) * dir.x + cos(ang) * dir.z);
-          float h = terrain(spun, seed, ice) * relief;
+          float h = terrain(spun, seed, ice, rad) * relief;
           if (dist < rad + h) { hit = true; break; }
-          tt += max(stepT, (dist - rad - relief) * 0.65);
+          tt += max(stepT, (dist - rad - relief) * 0.55);
           if (tt > t1) break;
         }
         if (!hit) continue;
@@ -915,20 +921,34 @@ void main() {
         vec3 dir = normalize(local);
         float ang = uBodyVel[i].w;
         vec3 spun = vec3(cos(ang) * dir.x + sin(ang) * dir.z, dir.y, -sin(ang) * dir.x + cos(ang) * dir.z);
-        float e = 0.012;
-        float hx = terrain(normalize(spun + vec3(e, 0, 0)), seed, ice) - terrain(normalize(spun - vec3(e, 0, 0)), seed, ice);
-        float hy = terrain(normalize(spun + vec3(0, e, 0)), seed, ice) - terrain(normalize(spun - vec3(0, e, 0)), seed, ice);
-        float hz = terrain(normalize(spun + vec3(0, 0, e)), seed, ice) - terrain(normalize(spun - vec3(0, 0, e)), seed, ice);
-        vec3 nrm = normalize(dir + vec3(hx, hy, hz) * 2.4);
+        float e = 2.2 / max(rad * uMeter, 1.0);
+        float hx = terrain(normalize(spun + vec3(e, 0, 0)), seed, ice, rad) - terrain(normalize(spun - vec3(e, 0, 0)), seed, ice, rad);
+        float hy = terrain(normalize(spun + vec3(0, e, 0)), seed, ice, rad) - terrain(normalize(spun - vec3(0, e, 0)), seed, ice, rad);
+        float hz = terrain(normalize(spun + vec3(0, 0, e)), seed, ice, rad) - terrain(normalize(spun - vec3(0, 0, e)), seed, ice, rad);
+        // terrain() is height / relief, so convert the finite difference back into a surface slope.
+        float span = max(2.0 * e * rad, 1e-8);
+        vec3 nrm = normalize(dir - vec3(hx, hy, hz) * relief / span);
         vec3 light = normalize(-(uCamPos + rd * tt));
         float key = max(dot(nrm, light), 0.0);
         float hemi = 0.5 + 0.5 * dot(nrm, dir);
-        vec3 base = uBodyCol[i] * (0.16 + 0.74 * key + 0.18 * hemi);
-        float h = terrain(spun, seed, ice);
+        float h = terrain(spun, seed, ice, rad);
+        float grain = bodyNoise(spun * (max(rad * uMeter, 1.0) / 4.5), seed + 131.0);
+        float crevice = smoothstep(-0.15, 0.45, h);
+        vec3 base = uBodyCol[i] * (0.10 + 1.15 * key + 0.08 * hemi) * (0.48 + 0.52 * crevice) * (0.78 + 0.44 * grain);
         if (ice > 0.5) base = mix(base, vec3(0.86, 0.93, 0.98), smoothstep(-0.2, 0.55, h));
-        else base = mix(base * vec3(0.7, 0.55, 0.45), base, smoothstep(-0.35, 0.4, h));
-        float rim = pow(1.0 - max(dot(nrm, -rd), 0.0), 3.0);
-        base += uBodyCol[i] * rim * 0.35;
+        else base = mix(base * vec3(0.55, 0.42, 0.34), base, smoothstep(-0.35, 0.4, h));
+        float rim = pow(1.0 - max(dot(nrm, -rd), 0.0), 2.4);
+        base += uBodyCol[i] * rim * 0.22;
+        if (uAglM < 500.0) {
+          vec3 toShip = normalize(uJohnRel - rd * tt);
+          float spot = pow(max(dot(nrm, toShip), 0.0), 8.0) * (1.0 - uAglM / 500.0);
+          base += vec3(1.0, 0.92, 0.75) * spot * 0.85;
+          vec3 nadir = normalize(uJohnRel - rel);
+          float under = length(cross(dir - nadir, dir));
+          float ring = smoothstep(0.012, 0.004, abs(under - 0.018)) * (1.0 - uAglM / 500.0);
+          base += vec3(0.35, 0.85, 1.0) * ring;
+          base *= 1.0 - 0.28 * smoothstep(0.03, 0.0, under) * (1.0 - uAglM / 500.0);
+        }
         bodyCol = base;
         best = tt;
         bodyHit = true;

@@ -45,6 +45,7 @@ export function NavHud() {
       ctx.strokeStyle = '#8aa0b8'
       ctx.stroke()
       const att = sim.attitude
+      const up = att.up
       const right = norm([
         att.forward[1] * att.up[2] - att.forward[2] * att.up[1],
         att.forward[2] * att.up[0] - att.forward[0] * att.up[2],
@@ -59,6 +60,64 @@ export function NavHud() {
         target: norm(add(sim.targetWorld(), sim.johnPos, -1)),
       }
       hits.current = []
+      const bh = scale(norm(sim.johnPos), -1)
+      const rNow = Math.max(sim.rJ, sim.rh * 1.001)
+      const f = Math.max(1 - 2 / rNow, 1e-4)
+      const sinA = Math.min(1, (Math.sqrt(27) / rNow) * Math.sqrt(f))
+      const alpha = Math.max(Math.asin(sinA), 0.16)
+      const warn = Math.max(0, Math.min(1, (3.35 - rNow) / Math.max(3.35 - sim.rh, 0.2)))
+      const ballR = w * 0.46
+      const img = ctx.getImageData(0, 0, w, h)
+      const px = img.data
+      for (let y = 0; y < h; y++) {
+        for (let x = 0; x < w; x++) {
+          const dx = x + 0.5 - w / 2
+          const dy = y + 0.5 - h / 2
+          if (dx * dx + dy * dy > ballR * ballR) continue
+          const sx = dx / (w * 0.38)
+          const sy = -dy / (h * 0.38)
+          const dir = norm(add(add(att.forward, right, sx), att.up, sy))
+          const ang = Math.acos(Math.max(-1, Math.min(1, dot(dir, bh))))
+          if (ang > alpha) continue
+          const i = (y * w + x) * 4
+          const rim = ang > alpha - 0.045
+          if (rim) {
+            px[i] = 255
+            px[i + 1] = Math.round(168 - 80 * warn)
+            px[i + 2] = Math.round(64 - 28 * warn)
+          } else {
+            px[i] = 0
+            px[i + 1] = 0
+            px[i + 2] = 0
+          }
+          px[i + 3] = 255
+        }
+      }
+      ctx.putImageData(img, 0, 0)
+      const bhZ = dot(bh, att.forward)
+      let bhX = w / 2
+      let bhY = h / 2
+      if (bhZ >= 0.05) {
+        const p = project(bh, att.forward, right, att.up)!
+        bhX = w / 2 + p.x * w * 0.38
+        bhY = h / 2 - p.y * h * 0.38
+      } else {
+        const rx = dot(bh, right)
+        const ry = dot(bh, up)
+        const n = Math.hypot(rx, ry) || 1
+        bhX = w / 2 + (rx / n) * w * 0.38
+        bhY = h / 2 - (ry / n) * h * 0.38
+      }
+      ctx.beginPath()
+      ctx.arc(bhX, bhY, 7, 0, Math.PI * 2)
+      ctx.fillStyle = '#000'
+      ctx.fill()
+      ctx.lineWidth = 2.5
+      ctx.strokeStyle = warn > 0.45 ? '#ff5a32' : '#ffb347'
+      ctx.stroke()
+      ctx.fillStyle = '#ffe7b0'
+      ctx.font = 'bold 9px sans-serif'
+      ctx.fillText('BH', Math.min(w - 18, bhX + 9), bhY + 3)
       for (const m of MARKS) {
         const d = dirs[m.id]
         if (!d) continue
