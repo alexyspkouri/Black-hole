@@ -187,6 +187,7 @@ footer > * { pointer-events: auto; }
 .crossing { position: absolute; top: 84px; left: 0; right: 0; text-align: center; font-weight: 600; color: var(--accent); pointer-events: none; text-shadow: 0 0 6px #000; }
 
 aside { width: 356px; display: flex; flex-direction: column; background: var(--panel); border-left: 1px solid var(--line); }
+aside[hidden] { display: none !important; }
 .app:not(.open) aside { width: auto; position: absolute; right: 16px; bottom: 16px; z-index: 3; background: none; border: 0; }
 .handle { border: 0; border-bottom: 1px solid var(--line); border-radius: 0; background: transparent; color: var(--muted); padding: 9px; }
 .app:not(.open) .handle { border: 1px solid var(--line); border-radius: 8px; background: var(--raised); color: var(--ink); }
@@ -254,6 +255,93 @@ td:first-child { text-align: left; color: var(--muted); font-weight: 400; }
 .body .row { margin: 0; flex-direction: column; gap: 0; }
 .body .row b { text-align: left; }
 .body svg { width: 100%; }
+
+.app.phoneHud, .app.phoneHud * {
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+.app.phoneHud button, .app.phoneHud canvas, .app.phoneHud input, .app.phoneHud select, .app.phoneHud .phonePad, .app.phoneHud .navball {
+  touch-action: none;
+}
+.app.phoneHud header.phoneTop, .app.phoneHud .phoneSheet, .app.phoneHud aside { touch-action: manipulation; }
+.app.phoneHud .phoneSheet, .app.phoneHud .phonePanel { touch-action: pan-y; }
+.phoneTop {
+  position: absolute; top: max(8px, env(safe-area-inset-top)); left: max(8px, env(safe-area-inset-left)); right: max(8px, env(safe-area-inset-right));
+  z-index: 5; display: flex; flex-wrap: nowrap; align-items: center; gap: 8px; pointer-events: none;
+}
+.phoneTop > * { pointer-events: auto; }
+.phoneTop span { font-size: 13px; font-weight: 650; text-shadow: 0 0 6px #000; }
+.phoneTop select { flex: 1; min-width: 0; background: rgba(11, 13, 18, 0.72); color: var(--ink); border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; }
+.phoneTop .gear { width: 40px; height: 40px; padding: 0; font-size: 18px; background: rgba(11, 13, 18, 0.72); }
+.phoneTip {
+  position: absolute; top: calc(max(8px, env(safe-area-inset-top)) + 48px); left: 12px; right: 12px; z-index: 6;
+  display: flex; gap: 8px; align-items: center; background: rgba(11, 13, 18, 0.88); border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; font-size: 12px;
+}
+.phonePad { position: absolute; inset: 0; pointer-events: none; z-index: 4; }
+.phonePad button, .phonePad label { pointer-events: auto; }
+.rcsPad {
+  position: absolute; left: max(8px, env(safe-area-inset-left)); bottom: max(78px, calc(env(safe-area-inset-bottom) + 70px));
+  width: 118px; height: 168px;
+}
+.rcsPad button { position: absolute; width: 40px; height: 36px; padding: 0; font-size: 11px; background: rgba(11, 13, 18, 0.62); }
+.rcsUp { left: 39px; top: 0; }
+.rcsLeft { left: 0; top: 40px; }
+.rcsRight { left: 78px; top: 40px; }
+.rcsDown { left: 39px; top: 80px; }
+.rcsFore { left: 0; top: 124px; width: 56px !important; }
+.rcsAft { left: 62px; top: 124px; width: 56px !important; }
+.rollL { left: 0; top: 164px; width: 56px !important; }
+.rollR { left: 62px; top: 164px; width: 56px !important; }
+.rcsPad { height: 204px; }
+.burnPad {
+  position: absolute; right: max(8px, env(safe-area-inset-right)); bottom: max(78px, calc(env(safe-area-inset-bottom) + 70px));
+  width: 104px; display: flex; flex-direction: column; gap: 6px; align-items: stretch;
+}
+.mainBurn { height: 72px; border-radius: 36px; font-size: 16px; }
+.throttle { display: flex; flex-direction: column; gap: 2px; font-size: 11px; color: var(--muted); background: rgba(11, 13, 18, 0.55); border-radius: 8px; padding: 4px 6px; }
+.throttle input { width: 100%; }
+.burnPad .seg { background: rgba(11, 13, 18, 0.62); }
+.burnPad .seg button { padding: 6px 4px; font-size: 12px; }
+.telemStrip {
+  position: absolute; left: 50%; transform: translateX(-50%);
+  bottom: max(8px, env(safe-area-inset-bottom));
+  z-index: 4; display: flex; flex-wrap: wrap; justify-content: center; gap: 8px;
+  max-width: min(92vw, 420px); background: rgba(11, 13, 18, 0.62); border: 1px solid var(--line); border-radius: 10px;
+  padding: 4px 8px; font-size: 11px; color: var(--ink);
+}
+.app.phoneHud header.phoneTop { flex-direction: row; flex-wrap: nowrap; left: max(8px, env(safe-area-inset-left)); right: max(8px, env(safe-area-inset-right)); }
+.app.phoneHud .navHud.phoneNav {
+  left: 50%; right: auto; bottom: max(300px, calc(env(safe-area-inset-bottom) + 292px));
+  transform: translateX(-50%); align-items: center; width: 148px;
+}
+.app.phoneHud .phoneNav .navball { width: 58px; height: 58px; }
+.app.phoneHud .phoneNav.wideNav .navball { width: 96px; height: 96px; }
+.app.phoneHud .phoneNav .sasRow { max-width: 148px; justify-content: center; }
+.app.phoneHud .phoneNav .sasRow button { padding: 3px 4px; font-size: 10px; }
+.app.phoneHud .phoneNav .targetRead, .app.phoneHud .phoneNav .surfaceRead { max-width: 148px; max-height: 18dvh; overflow: auto; }
+.app.phoneHud .hullCam { top: calc(max(8px, env(safe-area-inset-top)) + 52px); right: max(8px, env(safe-area-inset-right)); bottom: auto; }
+.app.phoneHud .hullCam canvas { width: 112px; }
+.app.phoneHud .cockpitDash { display: none; }
+.app.phoneHud .phoneSheet {
+  position: absolute; left: 0; right: 0; bottom: 42dvh; z-index: 8;
+  max-height: 28dvh; overflow: auto; background: rgba(11, 13, 18, 0.96); border-top: 1px solid var(--line);
+  padding: 8px 10px; display: flex; flex-direction: column; gap: 8px;
+}
+.phoneSheetBar { display: flex; justify-content: space-between; align-items: center; }
+.layoutPick { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
+.app.phoneHud .phonePanel {
+  position: absolute; left: 0; right: 0; bottom: 0; height: 42dvh; z-index: 8;
+  border-top: 1px solid var(--line); background: var(--panel);
+}
+.app.phoneHud .roster { top: 56px; }
+@media (max-height: 500px) {
+  .app.phoneHud .navHud.phoneNav { bottom: max(42px, env(safe-area-inset-bottom)); }
+  .app.phoneHud .rcsPad { bottom: max(36px, env(safe-area-inset-bottom)); transform: scale(0.82); transform-origin: bottom left; }
+  .app.phoneHud .burnPad { bottom: max(36px, env(safe-area-inset-bottom)); transform: scale(0.82); transform-origin: bottom right; }
+  .app.phoneHud .telemStrip { display: none; }
+}
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
 
 /* phones and narrow windows: drawer becomes a bottom sheet over the view */
 @media (max-width: 760px), (max-height: 500px) {

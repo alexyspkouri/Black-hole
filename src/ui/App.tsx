@@ -5,6 +5,9 @@ import { settings, useSettings, useSnapshot, type Experiment, type FirePoint, ty
 import { BoundaryMap, GREEN, JOHN, LightConeMap, LineChart, MARY } from './charts.tsx'
 import { Viewport } from './Viewport.tsx'
 import { ModeBar, Roster } from './Lobby.tsx'
+import { PhoneHud, PhoneSheet } from './PhoneHud.tsx'
+import { touchFlight, useTouchLayout } from './touchFlight.ts'
+import { LayoutPicker } from './PhoneHud.tsx'
 
 type BadgeKind = 'gr' | 'semi' | 'spec'
 const BADGES: Record<BadgeKind, string> = {
@@ -50,26 +53,30 @@ export function App() {
   const s = useSettings()
   const [open, setOpen] = useState(() => !matchMedia('(max-width: 760px), (max-height: 500px)').matches)
   const [tab, setTab] = useState<'lab' | 'frontier' | 'view'>('lab')
+  const phone = useTouchLayout()
+  const [sheet, setSheet] = useState(false)
   useEffect(() => {
     const held = new Set<string>()
     const apply = () => {
       const sNow = settings.get()
       const pilot = lab.sim.canPilot && (sNow.view === 'john' || sNow.view === 'free' || sNow.view === 'split')
       const burn = held.has('KeyW') || held.has('Space')
-      lab.sim.setMainBurn(pilot && (burn || lab.sim.touchThrust > 0) ? 1 : 0)
+      const touchBurn = touchFlight.burn > 0
+      lab.sim.setMainBurn(pilot && (burn || touchBurn || lab.sim.touchThrust > 0) ? (touchBurn ? touchFlight.throttle : 1) : 0)
       lab.sim.setThrust(0)
       lab.sim.setBrake(pilot && (held.has('KeyS') || held.has('ShiftLeft')) ? 1 : 0)
       if (pilot) {
-        lab.sim.setRcsTrans([
+        const keyTrans: [number, number, number] = [
           (held.has('KeyL') ? 1 : 0) - (held.has('KeyJ') ? 1 : 0),
           (held.has('KeyI') ? 1 : 0) - (held.has('KeyK') ? 1 : 0),
-          (held.has('KeyW') ? 0 : 0),
-        ])
-        lab.sim.setRcsRot(
-          (held.has('ArrowUp') ? 1 : 0) - (held.has('ArrowDown') ? 1 : 0),
-          (held.has('KeyD') ? 1 : 0) - (held.has('KeyA') ? 1 : 0),
-          (held.has('KeyE') ? 1 : 0) - (held.has('KeyQ') ? 1 : 0),
-        )
+          0,
+        ]
+        const trans = keyTrans.some((v) => v !== 0) ? keyTrans : touchFlight.trans
+        lab.sim.setRcsTrans(trans)
+        const keyPitch = (held.has('ArrowUp') ? 1 : 0) - (held.has('ArrowDown') ? 1 : 0)
+        const keyYaw = (held.has('KeyD') ? 1 : 0) - (held.has('KeyA') ? 1 : 0)
+        const keyRoll = (held.has('KeyE') ? 1 : 0) - (held.has('KeyQ') ? 1 : 0)
+        lab.sim.setRcsRot(keyPitch || touchFlight.pitch, keyYaw || touchFlight.yaw, keyRoll || touchFlight.roll)
       } else {
         lab.sim.setRcsTrans([0, 0, 0])
         lab.sim.setRcsRot(0, 0, 0)
@@ -112,9 +119,10 @@ export function App() {
     }
   }, [])
   return (
-    <div className={`app ${open ? 'open' : ''} ${s.cockpit && !s.chase && s.view !== 'free' && !s.hawkingLapse ? 'cockpitOn' : ''} ${s.view === 'free' ? 'freeView' : ''}`}>
+    <div className={`app ${open ? 'open' : ''} ${phone ? 'phoneHud' : ''} ${sheet ? 'sheetOpen' : ''} ${s.cockpit && !s.chase && s.view !== 'free' && !s.hawkingLapse ? 'cockpitOn' : ''} ${s.view === 'free' ? 'freeView' : ''}`}>
       <main>
         <Viewport />
+        {phone ? <PhoneHud sheet={sheet} onSheet={setSheet} /> : <>
         <header>
           <h1>Event Horizon Lab</h1>
           <ModeBar />
@@ -133,12 +141,14 @@ export function App() {
         <FlightBar />
         <ThrustPad />
         <Roster />
+        </>}
       </main>
-      <aside>
-        <button className="handle" onClick={() => setOpen(!open)} aria-expanded={open}>
-          <span className="grip" />{open ? 'Hide controls' : 'Experiments and controls'}
+      {phone && sheet && <PhoneSheet onClose={() => setSheet(false)} tab={tab} setTab={setTab} />}
+      <aside hidden={phone && !sheet} className={phone ? 'phonePanel' : undefined}>
+        <button className="handle" onClick={() => phone ? setSheet(false) : setOpen(!open)} aria-expanded={phone ? sheet : open}>
+          <span className="grip" />{phone ? 'Experiments' : open ? 'Hide controls' : 'Experiments and controls'}
         </button>
-        <div className="panel" hidden={!open}>
+        <div className="panel" hidden={phone ? false : !open}>
           <Seg label="Panel" value={tab} onChange={setTab} options={[{ v: 'lab', label: 'Experiments' }, { v: 'frontier', label: 'Frontier' }, { v: 'view', label: 'Display' }]} />
           <div className="scroll">
             {tab === 'lab' && <LabTab />}
@@ -151,7 +161,7 @@ export function App() {
   )
 }
 
-function Transport() {
+export function Transport() {
   const s = useSettings()
   const snap = useSnapshot()
   const mary = lab.sim.maryPresent
@@ -182,7 +192,7 @@ function Transport() {
   )
 }
 
-function MassBar() {
+export function MassBar() {
   const s = useSettings()
   return (
     <div className="massBar" role="group" aria-label="Black hole mass">
@@ -196,7 +206,7 @@ function MassBar() {
   )
 }
 
-function BandBar() {
+export function BandBar() {
   const s = useSettings()
   return (
     <div className="bandBar" role="group" aria-label="Wavelength">
@@ -212,7 +222,7 @@ function BandBar() {
   )
 }
 
-function FlightBar() {
+export function FlightBar() {
   const s = useSettings()
   if (!lab.sim.canPilot || s.hawkingLapse || s.view === 'mary') return null
   return (
@@ -696,6 +706,9 @@ function DisplayTab() {
   return (
     <>
       <section className="card">
+        <h3>Layout</h3>
+        <LayoutPicker />
+        <p className="note">Auto uses the touch layout when the primary pointer is coarse or the window is narrow, and the desktop layout for mouse and keyboard.</p>
         <h3>Quality</h3>
         <Seg<Quality> label="Quality" value={s.quality} onChange={(quality) => settings.set({ quality })} options={[{ v: 'auto', label: 'Auto' }, { v: 'high', label: 'Sharp' }, { v: 'ultra', label: 'Ultra' }]} />
         {snap && <Row k="Now" v={`${snap.fps.toFixed(0)} fps at ${(snap.scale * 100).toFixed(0)}% resolution`} />}
