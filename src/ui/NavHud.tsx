@@ -1,4 +1,5 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import { useTouchLayout } from './touchFlight.ts'
 import { lab } from '../lab.ts'
 import { add, dot, len, norm, scale, type Vec3 } from '../physics/metric.ts'
 import { C, fmt } from '../physics/units.ts'
@@ -27,6 +28,8 @@ export function NavHud() {
   const snap = useSnapshot()
   const ball = useRef<HTMLCanvasElement>(null)
   const hits = useRef<{ id: SasMode; x: number; y: number }[]>([])
+  const phone = useTouchLayout()
+  const [wide, setWide] = useState(false)
   useEffect(() => {
     let raf = 0
     const draw = () => {
@@ -155,13 +158,13 @@ export function NavHud() {
   const surface = lab.sim.surfaceReadout()
   void snap
   return (
-    <div className="navHud">
-      <label className="targetPick">Target
+    <div className={`navHud ${phone ? 'phoneNav' : ''} ${wide ? 'wideNav' : ''}`}>
+      {!phone && <label className="targetPick">Target
         <select value={lab.sim.targetId} onChange={(e) => lab.sim.setTarget(e.target.value)}>
           {TARGETS.filter((t) => !(s.multiplayer && t.id === 'mary')).map((t) => <option key={t.id} value={t.id}>{t.label}</option>)}
           {net.roster.map((peer) => <option key={peer.id} value={`peer:${peer.id}`}>{peer.callsign}</option>)}
         </select>
-      </label>
+      </label>}
       <canvas ref={ball} className="navball" width={148} height={148} aria-label="Navball"
         onClick={(e) => {
           const box = e.currentTarget.getBoundingClientRect()
@@ -174,14 +177,16 @@ export function NavHud() {
             if (d < bestD) { bestD = d; best = h.id }
           }
           if (best) lab.sim.setSas(best)
+          if (phone) setWide((v) => !v)
         }} />
       <div className="sasRow">
         {MARKS.map((m) => (
           <button key={m.id} aria-pressed={lab.sim.sas === m.id} onClick={() => lab.sim.setSas(m.id)}>{m.label}</button>
         ))}
+        {phone && <button aria-pressed={lab.sim.sas === 'radialIn'} onClick={() => lab.sim.setSas('radialIn')}>BH</button>}
         <button aria-pressed={lab.sim.sas === 'free'} onClick={() => lab.sim.setSas('free')}>Free</button>
       </div>
-      {surface && (
+      {surface && (!phone || wide) && (
         <div className="targetRead surfaceRead">
           <span>{surface.landed ? 'LANDED' : 'Surface'} · {surface.name}</span>
           <span>AGL {surface.aglM < 1000 ? `${fmt(surface.aglM, 3)} m` : `${fmt(surface.aglM / 1000, 3)} km`}</span>
@@ -194,7 +199,7 @@ export function NavHud() {
           </button>
         </div>
       )}
-      <div className="targetRead">
+      {(!phone || wide) && <div className="targetRead">
         <span>Target {read.name}</span>
         <b>{rangeLabel}</b>
         <span>{fmt(read.meters / read.rs, 4)} r_s</span>
@@ -215,7 +220,7 @@ export function NavHud() {
           const look = lab.renderer?.look.john
           if (look) { look.yaw = 0; look.pitch = 0 }
         }}>Formation</button>}
-      </div>
+      </div>}
     </div>
   )
 }
