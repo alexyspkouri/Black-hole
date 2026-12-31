@@ -87,6 +87,8 @@ export class Simulation {
   maryAttitude: Attitude = orthonormal([0, 0, 1], [0, 1, 0])
   formation = false
   sas: SasMode = 'free'
+  fineControl = false
+  private rotSmooth = { pitch: 0, yaw: 0, roll: 0 }
   intercept: InterceptPlan | null = null
   private interceptAge = 99
   mainBurn = 0
@@ -549,6 +551,10 @@ export class Simulation {
     this.rcsRot = { pitch, yaw, roll }
   }
 
+  setFineControl(on: boolean) {
+    this.fineControl = on
+  }
+
   setSas(mode: SasMode) {
     this.sas = mode
   }
@@ -890,14 +896,23 @@ export class Simulation {
       ? this.intercept.burnDir
       : sasDirection(this.sas, this.ship.pos, vel, len(toTarget) > 1e-8 ? toTarget : null)
     if (want) this.attitude = slewToward(this.attitude, want, 0.9 * Math.max(dtau, 0.01))
-    const { pitch, yaw, roll } = this.rcsRot
-    if (pitch || yaw || roll) this.attitude = applyRates(this.attitude, pitch * 0.8 * dtau, yaw * 0.8 * dtau, roll * 0.8 * dtau)
+    const authority = this.fineControl ? 0.25 : 1
+    const rotWant = this.rcsRot
+    const ease = Math.min(1, Math.max(dtau, 0.008) * 8)
+    this.rotSmooth.pitch += (rotWant.pitch * authority - this.rotSmooth.pitch) * ease
+    this.rotSmooth.yaw += (rotWant.yaw * authority - this.rotSmooth.yaw) * ease
+    this.rotSmooth.roll += (rotWant.roll * authority - this.rotSmooth.roll) * ease
+    const { pitch, yaw, roll } = this.rotSmooth
+    if (Math.abs(pitch) + Math.abs(yaw) + Math.abs(roll) > 1e-4) {
+      this.attitude = applyRates(this.attitude, pitch * 0.8 * dtau, yaw * 0.8 * dtau, roll * 0.8 * dtau)
+    }
     this.nose = this.attitude.forward
   }
 
   private pilotAccel(): Vec3 {
     const right = rightOf(this.attitude)
-    const body = add(add(scale(right, this.rcsTrans[0]), this.attitude.up, this.rcsTrans[1]), this.attitude.forward, this.rcsTrans[2])
+    const rcsScale = this.fineControl ? 0.25 : 1
+    const body = add(add(scale(right, this.rcsTrans[0] * rcsScale), this.attitude.up, this.rcsTrans[1] * rcsScale), this.attitude.forward, this.rcsTrans[2] * rcsScale)
     let accel: Vec3 = [0, 0, 0]
     const scaleThrust = this.thrustScale() * this.maneuverScale()
     const main = Math.max(this.mainBurn, this.thrustCmd > 0 ? 1 : 0)
