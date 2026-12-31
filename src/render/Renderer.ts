@@ -63,6 +63,7 @@ export class LabRenderer {
   readonly gl: WebGLRenderer
   readonly look = new Look()
   hullFeed: 'aft' | 'port' | 'starboard' | null = null
+  skyReady = false
   hullCanvas: HTMLCanvasElement | null = null
   private hullTarget: WebGLRenderTarget | null = null
   private hullAt = 0
@@ -199,6 +200,7 @@ export class LabRenderer {
     this.skyTex = tex
     this.bh.uniforms.uSkyMap.value = tex
     this.bh.uniforms.uSkyReady.value = 1
+    this.skyReady = true
   }
 
   private loadSky() {
@@ -209,6 +211,7 @@ export class LabRenderer {
         next?.()
       }, undefined, () => {
         if (url.endsWith('.webp')) use(url.replace('.webp', '.jpg'), next)
+        else this.skyReady = true
       })
     }
     use('/starmap_2020_4k.webp', () => {

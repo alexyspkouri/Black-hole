@@ -7,6 +7,8 @@ import { CockpitLayer } from './Cockpit.tsx'
 import { HullCam } from './HullCam.tsx'
 import { NavHud } from './NavHud.tsx'
 import { TrajectoryLayer } from './TrajectoryLayer.tsx'
+import { flightInput } from './flightInput.ts'
+import { phoneLayout } from './touchFlight.ts'
 
 const clamp = (x: number, a: number, b: number) => Math.max(a, Math.min(b, x))
 
@@ -81,9 +83,17 @@ export function Viewport() {
     let disposed = false
     void r.prepare().catch(() => undefined).then(() => {
       if (disposed) return
-      setReady(true)
-      last = performance.now()
-      raf = requestAnimationFrame(frame)
+      const waitSky = () => {
+        if (disposed) return
+        if (!r.skyReady) {
+          requestAnimationFrame(waitSky)
+          return
+        }
+        setReady(true)
+        last = performance.now()
+        raf = requestAnimationFrame(frame)
+      }
+      waitSky()
     })
     const lost = (e: Event) => {
       e.preventDefault()
@@ -106,16 +116,39 @@ export function Viewport() {
       if (p === 'free') l.free.dist *= k
       else l[p].fov = clamp(l[p].fov * k, 0.2, 120)
     }
+    const desktopSteer = () => !phoneLayout() && !flightInput.cursorFree && pane === 'john' && lab.sim.canPilot
     const down = (e: PointerEvent) => {
       const q = local(e)
       if (pts.size === 0) pane = paneAt(q.x, q.y)
       pts.set(e.pointerId, q)
       cv.setPointerCapture(e.pointerId)
       pinch = 0
+      if (desktopSteer() && e.pointerType !== 'touch') {
+        if (e.button === 0) flightInput.mouseBurn = true
+        if (e.button === 2) flightInput.mouseBrake = true
+        if (!document.pointerLockElement) cv.requestPointerLock()
+      }
     }
     const move = (e: PointerEvent) => {
       const prev = pts.get(e.pointerId)
-      if (!prev) return
+      if (!prev) {
+        if (!phoneLayout() && !flightInput.cursorFree && e.pointerType === 'mouse' && lab.sim.canPilot) {
+          const q = local(e)
+          const span = Math.max(cv.clientWidth, cv.clientHeight) * 0.28
+          if (document.pointerLockElement === cv) {
+            flightInput.stickX = clamp(flightInput.stickX + e.movementX / span, -1, 1)
+            flightInput.stickY = clamp(flightInput.stickY + e.movementY / span, -1, 1)
+          } else {
+            flightInput.stickX = clamp((q.x - cv.clientWidth / 2) / span, -1, 1)
+            flightInput.stickY = clamp((q.y - cv.clientHeight / 2) / span, -1, 1)
+          }
+          if (Math.hypot(flightInput.stickX, flightInput.stickY) < 0.12) {
+            flightInput.stickX = 0
+            flightInput.stickY = 0
+          }
+        }
+        return
+      }
       const q = local(e)
       pts.set(e.pointerId, q)
       if (pts.size === 1) {
@@ -130,7 +163,20 @@ export function Viewport() {
           const k = (Math.min(l.fov, 90) * Math.PI) / 180 / cv.clientHeight
           const s = settings.get()
           const steerHull = pane === 'john' && lab.sim.canPilot && !s.hawkingLapse
-          if (steerHull) {
+          if (desktopSteer() && e.pointerType === 'mouse') {
+            const span = Math.max(cv.clientWidth, cv.clientHeight) * 0.28
+            if (document.pointerLockElement === cv) {
+              flightInput.stickX = clamp(flightInput.stickX + e.movementX / span, -1, 1)
+              flightInput.stickY = clamp(flightInput.stickY + e.movementY / span, -1, 1)
+            } else {
+              flightInput.stickX = clamp((q.x - cv.clientWidth / 2) / span, -1, 1)
+              flightInput.stickY = clamp((q.y - cv.clientHeight / 2) / span, -1, 1)
+            }
+            const mag = Math.hypot(flightInput.stickX, flightInput.stickY)
+            if (mag < 0.12) { flightInput.stickX = 0; flightInput.stickY = 0 }
+            l.yaw = 0
+            l.pitch = 0
+          } else if (steerHull) {
             // Drag turns the hull. The cockpit and chase camera stay locked to the nose.
             lab.sim.steer(-dx * k, dy * k)
             l.yaw = 0
@@ -150,7 +196,10 @@ export function Viewport() {
     const up = (e: PointerEvent) => {
       pts.delete(e.pointerId)
       pinch = 0
+      if (e.button === 0) flightInput.mouseBurn = false
+      if (e.button === 2) flightInput.mouseBrake = false
     }
+    const menu = (e: Event) => e.preventDefault()
     const wheel = (e: WheelEvent) => {
       e.preventDefault()
       const q = local(e)
@@ -160,6 +209,7 @@ export function Viewport() {
     cv.addEventListener('pointermove', move)
     cv.addEventListener('pointerup', up)
     cv.addEventListener('pointercancel', up)
+    cv.addEventListener('contextmenu', menu)
     cv.addEventListener('wheel', wheel, { passive: false })
     return () => {
       disposed = true
@@ -179,7 +229,7 @@ export function Viewport() {
       {ready && <HullCam />}
       {ready && <NavHud />}
       {ready && <PaneOverlays />}
-      {!ready && !error && <div className="fatal loading">Preparing the ray tracer. The first visit can take several seconds.</div>}
+      {!ready && !error && <div className="fatal loading"><b>Loading the sky</b><span>Compiling the ray tracer and loading the star map.</span><i className="loadBar" /></div>}
       {error && <div className="fatal">{error}</div>}
     </div>
   )
